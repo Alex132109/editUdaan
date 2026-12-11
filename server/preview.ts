@@ -255,7 +255,7 @@ server.on('upgrade', (req, socket, head) => {
 })
 
 export function startPreviewProxy() {
-  server.listen(PREVIEW_PORT, '127.0.0.1', () => {
+  server.listen(PREVIEW_PORT, process.env.HOST ?? '127.0.0.1', () => {
     console.log(`  preview proxy  http://127.0.0.1:${PREVIEW_PORT}`)
   })
 }

@@ -322,7 +322,7 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
 await detectDocker()
 
 try {
-  await app.listen({ port: BRIDGE_PORT, host: '127.0.0.1' })
+  await app.listen({ port: BRIDGE_PORT, host: process.env.HOST ?? '127.0.0.1' })
   console.log('')
   console.log('  LiveGrid bridge   http://127.0.0.1:' + BRIDGE_PORT)
   console.log('  LiveGrid editor   http://127.0.0.1:5173  (npm run dev)')

@@ -1,0 +1,18 @@
+services:
+  editudaan:
+    build: .
+    image: editudaan:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+    ports:
+      - "4700:4700"
+      - "4848:4848"
+    volumes:
+      - editudaan-data:/app/data
+      - editudaan-workspaces:/app/workspaces
+
+volumes:
+  editudaan-data:
+  editudaan-workspaces:
