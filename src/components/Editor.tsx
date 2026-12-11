@@ -1,0 +1,1216 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlignLeft,
+  ArrowRight,
+  Braces,
+  Check,
+  ChevronDown,
+  Container,
+  Copy,
+  ExternalLink,
+  GitBranch,
+  Grid3X3,
+  History,
+  Image as ImageIcon,
+  Link2,
+  Magnet,
+  MessageSquare,
+  Minus,
+  MousePointer2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Settings,
+  Sparkles,
+  Square,
+  Terminal,
+  Type,
+  Wand2,
+  X,
+} from 'lucide-react'
+import type {
+  AiStep,
+  ElementInfo,
+  PlacePayload,
+  Project,
+  SettingsPublic,
+} from '../../shared/types'
+import { api } from '../api'
+import { cn, copyText, relativeTime, shortSource, statusLabel } from '../lib/utils'
+import FileTree from './FileTree'
+import FileViewer from './FileViewer'
+import DiffView from './DiffView'
+import AddElementModal, { type ElementKind } from './AddElementModal'
+import { Spinner, type ToastKind } from './Toasts'
+
+const PREVIEW_ORIGIN = 'http://127.0.0.1:4848'
+
+interface EditorProps {
+  project: Project
+  settings: SettingsPublic | null
+  dockerAvailable: boolean
+  onProjectUpdate: (project: Project) => void
+  onNewProject: () => void
+  onOpenSettings: () => void
+  notify: (text: string, kind?: ToastKind) => void
+}
+
+interface ChatEntry {
+  id: string
+  role: 'user' | 'assistant' | 'error'
+  text: string
+  steps?: AiStep[]
+  files?: string[]
+  commit?: string | null
+}
+
+interface CommitRow {
+  hash: string
+  subject: string
+  date: string
+  isLivedit: boolean
+}
+
+const PALETTE: Array<{ kind: ElementKind; label: string; icon: React.ReactNode }> = [
+  { kind: 'button', label: 'Button', icon: <Square size={14} /> },
+  { kind: 'heading', label: 'Heading', icon: <Type size={14} /> },
+  { kind: 'paragraph', label: 'Text', icon: <AlignLeft size={14} /> },
+  { kind: 'link', label: 'Link', icon: <Link2 size={14} /> },
+  { kind: 'image', label: 'Image', icon: <ImageIcon size={14} /> },
+  { kind: 'divider', label: 'Divider', icon: <Minus size={14} /> },
+]
+
+export default function Editor({
+  project,
+  settings,
+  dockerAvailable,
+  onProjectUpdate,
+  onNewProject,
+  onOpenSettings,
+  notify,
+}: EditorProps) {
+  const [tab, setTab] = useState<'ai' | 'inspect' | 'changes'>('ai')
+  const [mode, setMode] = useState<'interact' | 'edit'>('interact')
+  const [gridOn, setGridOn] = useState(false)
+  const [gridSize, setGridSize] = useState(16)
+  const [snap, setSnap] = useState(true)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [placementKind, setPlacementKind] = useState<ElementKind | null>(null)
+  const [addTarget, setAddTarget] = useState<PlacePayload | null>(null)
+  const [addKind, setAddKind] = useState<ElementKind>('button')
+  const [addBusy, setAddBusy] = useState(false)
+  const [addError, setAddError] = useState('')
+  const [selection, setSelection] = useState<ElementInfo | null>(null)
+  const [candidates, setCandidates] = useState<Array<{ path: string; line: number; preview: string; score: number }>>([])
+  const [locating, setLocating] = useState(false)
+  const [logs, setLogs] = useState<string[]>([])
+  const [consoleOpen, setConsoleOpen] = useState(false)
+  const [previewNonce, setPreviewNonce] = useState(0)
+  const [filePath, setFilePath] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [commits, setCommits] = useState<CommitRow[]>([])
+  const [dirty, setDirty] = useState(false)
+  const [selectedHash, setSelectedHash] = useState<string | null>(null)
+  const [diff, setDiff] = useState('')
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [messages, setMessages] = useState<ChatEntry[]>([])
+  const [aiInput, setAiInput] = useState('')
+  const [aiLoading, setAiLoading] = useState(false)
+  const [copiedSelector, setCopiedSelector] = useState(false)
+
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const chatEndRef = useRef<HTMLDivElement>(null)
+  const consoleRef = useRef<HTMLDivElement>(null)
+  const prevStatusRef = useRef<string>(project.run.status)
+  const reloadTimer = useRef<number | null>(null)
+
+  const hasAi = Boolean(
+    settings &&
+      (settings.hasKey || /(^|\/\/)(localhost|127\.0\.0\.1)(:|\/)/.test(settings.baseUrl)),
+  )
+  const isBusyStatus = project.run.status === 'installing' || project.run.status === 'starting'
+  const isRunning = project.run.status === 'running'
+  const canUndo = commits[0]?.isLivedit === true
+
+  function reloadPreview(clearSelection = true) {
+    if (reloadTimer.current) window.clearTimeout(reloadTimer.current)
+    reloadTimer.current = window.setTimeout(() => {
+      setPreviewNonce((value) => value + 1)
+      if (clearSelection) setSelection(null)
+    }, 500)
+  }
+
+  function sendConfig() {
+    const frame = iframeRef.current?.contentWindow
+    if (!frame) return
+    frame.postMessage(
+      {
+        source: 'livegrid-editor',
+        type: 'lg:config',
+        payload: {
+          mode: mode === 'edit' ? 'edit' : 'interact',
+          grid: { on: gridOn, size: gridSize, snap },
+          placement: placementKind ? { kind: placementKind } : null,
+        },
+      },
+      '*',
+    )
+  }
+
+  function changeMode(next: 'interact' | 'edit') {
+    setMode(next)
+    if (next === 'interact') {
+      setSelection(null)
+      setPlacementKind(null)
+    }
+  }
+
+  async function refreshChanges(preferNewest = false) {
+    try {
+      const data = await api.changes(project.id)
+      setCommits(data.commits)
+      setDirty(data.dirty)
+      if (data.commits.length === 0) {
+        setSelectedHash(null)
+        setDiff('')
+        return
+      }
+      setSelectedHash((previous) => {
+        if (preferNewest || !previous || !data.commits.some((commit) => commit.hash === previous)) {
+          return data.commits[0].hash
+        }
+        return previous
+      })
+    } catch {
+      // history is non-critical
+    }
+  }
+
+  async function runQuick(label: string, action: () => Promise<{ message: string; commit: string | null }>) {
+    setBusyAction(label)
+    try {
+      const result = await action()
+      notify(result.message, result.commit ? 'success' : 'info')
+      await refreshChanges(true)
+      if (result.commit) {
+        reloadPreview()
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Visual edit failed.', 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  function startPlacement(kind: ElementKind) {
+    setPaletteOpen(false)
+    setAddKind(kind)
+    setMode('edit')
+    setPlacementKind(kind)
+    notify(`Click in the preview to place the ${kind}.`, 'info')
+  }
+
+  function cancelPlacement() {
+    setPlacementKind(null)
+  }
+
+  async function submitAdd(payload: { kind: ElementKind; label: string; href?: string }) {
+    if (!addTarget) return
+    setAddBusy(true)
+    setAddError('')
+    try {
+      if (project.stack.isStatic) {
+        const result = await api.quickAdd(project.id, {
+          ...addTarget,
+          kind: payload.kind,
+          label: payload.label,
+          href: payload.href,
+        })
+        notify(result.message)
+        setAddTarget(null)
+        await refreshChanges(true)
+        reloadPreview()
+      } else {
+        if (!hasAi) {
+          setAddError('Connect an AI provider to insert elements into framework projects.')
+          return
+        }
+        const instruction = `Add a ${payload.kind} labeled "${payload.label}"${
+          payload.href ? ` with URL "${payload.href}"` : ''
+        } ${addTarget.position} the element matching the CSS selector "${addTarget.target.selector}" (<${
+          addTarget.target.tag
+        }>). It should look native to the existing design. Do not change anything else.`
+        const userEntry: ChatEntry = {
+          id: crypto.randomUUID(),
+          role: 'user',
+          text: instruction,
+        }
+        setMessages((current) => [...current, userEntry])
+        const result = await api.ai(project.id, instruction, addTarget.target)
+        setMessages((current) => [
+          ...current,
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            text: result.summary,
+            steps: result.steps,
+            files: result.files,
+            commit: result.commit,
+          },
+        ])
+        notify(result.summary)
+        setAddTarget(null)
+        await refreshChanges(true)
+        reloadPreview()
+      }
+    } catch (error) {
+      setAddError(error instanceof Error ? error.message : 'Could not add the element.')
+    } finally {
+      setAddBusy(false)
+    }
+  }
+
+  async function sendAi(override?: string) {
+    const instruction = (override ?? aiInput).trim()
+    if (!instruction || aiLoading) return
+    if (!hasAi) {
+      notify('Configure an AI provider first.', 'error')
+      onOpenSettings()
+      return
+    }
+    setAiInput('')
+    setTab('ai')
+    setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', text: instruction }])
+    setAiLoading(true)
+    try {
+      const result = await api.ai(project.id, instruction, selection)
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          text: result.summary,
+          steps: result.steps,
+          files: result.files,
+          commit: result.commit,
+        },
+      ])
+      if (result.commit) {
+        notify('AI edit applied — review it in Changes', 'success')
+        await refreshChanges(true)
+        reloadPreview()
+      } else {
+        notify(result.summary, 'info')
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The AI edit failed.'
+      setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'error', text: message }])
+      notify(message, 'error')
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  async function undoLatest() {
+    if (!canUndo) return
+    const confirmed = window.confirm(
+      'Undo the latest LiveGrid edit? This resets the workspace files to the previous commit.',
+    )
+    if (!confirmed) return
+    setBusyAction('Undoing…')
+    try {
+      const result = await api.undo(project.id)
+      notify(result.message)
+      await refreshChanges(true)
+      reloadPreview()
+      setTab('changes')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Undo failed.', 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function launch(docker = false) {
+    try {
+      const { project: updated } = await api.run(project.id, { docker })
+      onProjectUpdate(updated)
+      notify(docker ? 'Starting the Docker container…' : 'Starting the project…', 'info')
+      setConsoleOpen(true)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not start the project.', 'error')
+    }
+  }
+
+  async function stop() {
+    setBusyAction('Stopping…')
+    try {
+      const { project: updated } = await api.stop(project.id)
+      onProjectUpdate(updated)
+      notify('Project stopped', 'info')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not stop the project.', 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function copySelector() {
+    if (!selection) return
+    if (await copyText(selection.selector)) {
+      setCopiedSelector(true)
+      window.setTimeout(() => setCopiedSelector(false), 1500)
+    }
+  }
+
+  // Reset all local state when switching projects.
+  useEffect(() => {
+    setTab('ai')
+    setSelection(null)
+    setMode('interact')
+    setPlacementKind(null)
+    setAddTarget(null)
+    setPreviewNonce(0)
+    setMessages([])
+    setAiInput('')
+    setLogs([])
+    setConsoleOpen(false)
+    setSelectedHash(null)
+    setDiff('')
+    void refreshChanges(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id])
+
+  // WebSocket for logs and server events.
+  useEffect(() => {
+    let alive = true
+    void api
+      .logs(project.id)
+      .then((data) => {
+        if (alive) setLogs(data.logs.slice(-600))
+      })
+      .catch(() => {})
+
+    const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
+    const socket = new WebSocket(`${protocol}://${window.location.host}/ws`)
+    socket.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        if (data.type === 'log' && data.projectId === project.id) {
+          setLogs((current) => [...current.slice(-599), data.line])
+        }
+        if (data.type === 'preview-ready' && data.projectId === project.id) {
+          setPreviewNonce((value) => value + 1)
+          void api.project(project.id).then(({ project: updated }) => onProjectUpdate(updated)).catch(() => {})
+        }
+        if (data.type === 'project' && data.project?.id === project.id) {
+          onProjectUpdate(data.project)
+        }
+      } catch {
+        // ignore malformed events
+      }
+    }
+    return () => {
+      alive = false
+      socket.close()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id])
+
+  // Track running transition.
+  useEffect(() => {
+    if (project.run.status === 'running' && prevStatusRef.current !== 'running') {
+      setPreviewNonce((value) => value + 1)
+    }
+    prevStatusRef.current = project.run.status
+  }, [project.run.status])
+
+  // Push overlay configuration into the iframe.
+  useEffect(() => {
+    if (!isRunning) return
+    sendConfig()
+    const timeout = window.setTimeout(sendConfig, 400)
+    return () => window.clearTimeout(timeout)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, gridOn, gridSize, snap, placementKind, previewNonce, isRunning])
+
+  // Listen to overlay messages.
+  const messageHandler = useRef<(data: any) => void>(() => {})
+  messageHandler.current = (data: any) => {
+    if (!data || data.source !== 'livegrid') return
+    if (data.type === 'lg:ready') {
+      sendConfig()
+      return
+    }
+    if (data.type === 'lg:selected') {
+      setSelection(data.payload.element as ElementInfo)
+      setTab('inspect')
+      return
+    }
+    if (data.type === 'lg:selection-cleared') {
+      setSelection(null)
+      return
+    }
+    if (data.type === 'lg:move') {
+      setSelection(data.payload.element as ElementInfo)
+      void runQuick('Applying move…', () => api.quickMove(project.id, data.payload))
+      return
+    }
+    if (data.type === 'lg:resize') {
+      void runQuick('Applying size…', () => api.quickResize(project.id, data.payload))
+      return
+    }
+    if (data.type === 'lg:text') {
+      void runQuick('Updating text…', () => api.quickText(project.id, data.payload))
+      return
+    }
+    if (data.type === 'lg:place') {
+      setAddTarget(data.payload as PlacePayload)
+      setAddKind(placementKind ?? 'button')
+      setPlacementKind(null)
+      setAddError('')
+      return
+    }
+  }
+
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (event.source !== iframeRef.current?.contentWindow) return
+      messageHandler.current(event.data)
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id])
+
+  // Locate likely source files for the selected element.
+  useEffect(() => {
+    if (!selection) {
+      setCandidates([])
+      return
+    }
+    let alive = true
+    setLocating(true)
+    const timeout = window.setTimeout(() => {
+      api
+        .locate(project.id, {
+          text: selection.text.slice(0, 100),
+          classes: selection.classes,
+          tag: selection.tag,
+          selector: selection.selector,
+        })
+        .then((data) => {
+          if (alive) setCandidates(data.candidates)
+        })
+        .catch(() => {
+          if (alive) setCandidates([])
+        })
+        .finally(() => {
+          if (alive) setLocating(false)
+        })
+    }, 280)
+    return () => {
+      alive = false
+      window.clearTimeout(timeout)
+    }
+  }, [selection, project.id])
+
+  // Diff for the selected commit.
+  useEffect(() => {
+    if (!selectedHash) {
+      setDiff('')
+      return
+    }
+    let alive = true
+    setDiffLoading(true)
+    api
+      .diff(project.id, selectedHash)
+      .then((data) => {
+        if (alive) setDiff(data.diff)
+      })
+      .catch(() => {
+        if (alive) setDiff('')
+      })
+      .finally(() => {
+        if (alive) setDiffLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [project.id, selectedHash])
+
+  // Close the palette when clicking elsewhere.
+  useEffect(() => {
+    if (!paletteOpen) return
+    function onDown(event: MouseEvent) {
+      if (!(event.target as Element).closest('.palette-wrap')) setPaletteOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [paletteOpen])
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages, aiLoading])
+
+  useEffect(() => {
+    if (consoleOpen) consoleRef.current?.scrollTo({ top: consoleRef.current.scrollHeight })
+  }, [logs, consoleOpen])
+
+  useEffect(() => {
+    return () => {
+      if (reloadTimer.current) window.clearTimeout(reloadTimer.current)
+    }
+  }, [])
+
+  const previewSrc = `${PREVIEW_ORIGIN}/p/${project.id}/?lg=${previewNonce}`
+  const initials = project.name.slice(0, 2).toUpperCase()
+
+  return (
+    <div className="editor">
+      <aside className="sidebar">
+        <div className="side-head">
+          <span className="proj-mark">{initials}</span>
+          <div className="side-project">
+            <strong>{project.name}</strong>
+            <span>{shortSource(project.source)}</span>
+          </div>
+          <button className="icon-btn subtle" onClick={onNewProject} title="New workspace">
+            <Plus size={15} />
+          </button>
+        </div>
+        <div className="side-stack">
+          <span className="badge">{project.stack.framework}</span>
+          {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
+          {project.branch && (
+            <span className="badge badge-branch">
+              <GitBranch size={10} />
+              {project.branch}
+            </span>
+          )}
+        </div>
+
+        <FileTree projectId={project.id} onOpenFile={setFilePath} />
+
+        <div className="side-foot">
+          <div className="meta-row">
+            <span>Source</span>
+            <strong>{project.stack.isStatic ? 'static files' : project.stack.hasCompose ? 'compose' : 'dev server'}</strong>
+          </div>
+          <button className="side-ai" onClick={onOpenSettings}>
+            <span className={cn('sys-dot', hasAi ? 'ok' : 'off')} />
+            <span>{hasAi ? 'AI provider connected' : 'AI provider not configured'}</span>
+            <Settings size={13} />
+          </button>
+        </div>
+      </aside>
+
+      <section className="stage">
+        <div className="stage-toolbar">
+          <div className="tool-group">
+            <div className="seg">
+              <button className={cn('seg-btn', mode === 'interact' && 'active')} onClick={() => changeMode('interact')}>
+                Interact
+              </button>
+              <button className={cn('seg-btn', mode === 'edit' && 'active')} onClick={() => changeMode('edit')}>
+                Edit
+              </button>
+            </div>
+            <span className="tool-divider" />
+            <button
+              className={cn('tool-btn', gridOn && 'on')}
+              onClick={() => setGridOn((value) => !value)}
+              title="Toggle layout grid"
+            >
+              <Grid3X3 size={15} />
+            </button>
+            <select
+              className="grid-select"
+              value={gridSize}
+              onChange={(event) => setGridSize(Number(event.target.value))}
+              title="Grid size"
+            >
+              {[8, 16, 24, 32].map((size) => (
+                <option key={size} value={size}>
+                  {size}px
+                </option>
+              ))}
+            </select>
+            <button
+              className={cn('tool-btn', snap && 'on')}
+              onClick={() => setSnap((value) => !value)}
+              title="Snap to grid"
+            >
+              <Magnet size={15} />
+            </button>
+            <span className="tool-divider" />
+            <div className="palette-wrap">
+              <button
+                className={cn('tool-btn tool-label', (paletteOpen || placementKind) && 'on')}
+                onClick={() => setPaletteOpen((value) => !value)}
+              >
+                <Plus size={15} /> Add
+              </button>
+              {paletteOpen && (
+                <div className="palette">
+                  <p className="palette-title">Insert element</p>
+                  {PALETTE.map((item) => (
+                    <button key={item.kind} className="palette-item" onClick={() => startPlacement(item.kind)}>
+                      <span className="palette-icon">{item.icon}</span>
+                      {item.label}
+                    </button>
+                  ))}
+                  <p className="palette-foot">Then click a spot in the preview.</p>
+                </div>
+              )}
+            </div>
+            {placementKind && (
+              <button className="placement-cancel" onClick={cancelPlacement} title="Cancel placement">
+                Placing {placementKind} <X size={12} />
+              </button>
+            )}
+          </div>
+
+          <div className="tool-group right">
+            {busyAction && (
+              <span className="busy-label">
+                <Spinner size={12} /> {busyAction}
+              </span>
+            )}
+            <button className="tool-btn" onClick={undoLatest} disabled={!canUndo} title="Undo last LiveGrid edit">
+              <RotateCcw size={15} />
+            </button>
+            <button className="tool-btn" onClick={() => reloadPreview(false)} title="Reload preview" disabled={!isRunning}>
+              <RefreshCw size={15} />
+            </button>
+            {project.run.url && (
+              <a className="tool-btn" href={project.run.url} target="_blank" rel="noreferrer" title="Open live site">
+                <ExternalLink size={15} />
+              </a>
+            )}
+            <button
+              className={cn('tool-btn', consoleOpen && 'on')}
+              onClick={() => setConsoleOpen((value) => !value)}
+              title="Toggle console"
+            >
+              <Terminal size={15} />
+            </button>
+            <span className="tool-divider" />
+            {isRunning || isBusyStatus ? (
+              <button className="btn btn-stop btn-sm" onClick={stop} disabled={isBusyStatus}>
+                <Square size={11} /> {isBusyStatus ? statusLabel(project.run.status) : 'Stop'}
+              </button>
+            ) : (
+              <button className="btn btn-lime btn-sm" onClick={() => launch(false)}>
+                <Play size={12} /> Run
+              </button>
+            )}
+          </div>
+        </div>
+
+        {mode === 'edit' && (
+          <div className="edit-hint">
+            <MousePointer2 size={12} /> Click to select · drag to move · double-click text to edit · Esc to deselect
+            {selection && <span className="hint-sel">&lt;{selection.tag}&gt; selected</span>}
+          </div>
+        )}
+
+        <div className="stage-body">
+          <div className="preview-shell">
+            {isRunning ? (
+              <div className="frame">
+                <div className="frame-bar">
+                  <span className="frame-dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="frame-url">{project.run.url}</span>
+                  <span className="frame-live">
+                    <span /> live preview
+                  </span>
+                  <button className="frame-reload" onClick={() => reloadPreview(false)} title="Reload">
+                    <RefreshCw size={12} />
+                  </button>
+                </div>
+                <iframe
+                  key={previewNonce}
+                  ref={iframeRef}
+                  className="preview-frame"
+                  src={previewSrc}
+                  title={`${project.name} preview`}
+                  onLoad={() => {
+                    sendConfig()
+                    window.setTimeout(sendConfig, 300)
+                  }}
+                />
+              </div>
+            ) : (
+              <RunPanel
+                project={project}
+                logs={logs}
+                busyAction={busyAction}
+                dockerAvailable={dockerAvailable}
+                onRun={() => launch(false)}
+                onRunDocker={() => launch(true)}
+              />
+            )}
+
+            {consoleOpen && (
+              <div className="console">
+                <div className="console-head">
+                  <span>
+                    <Terminal size={12} /> Console
+                  </span>
+                  <div>
+                    <button onClick={() => setLogs([])}>Clear</button>
+                    <button onClick={() => setConsoleOpen(false)}>
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div className="console-body" ref={consoleRef}>
+                  {logs.length === 0 && <div className="console-line dim">No output yet. Run the project to see logs.</div>}
+                  {logs.map((line, index) => (
+                    <div
+                      key={index}
+                      className={cn(
+                        'console-line',
+                        /\b(error|failed|✕)\b/i.test(line) && 'err',
+                        (line.startsWith('✓') || line.startsWith('▸')) && 'ok',
+                        line.startsWith('$') && 'cmd',
+                      )}
+                    >
+                      {line}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <aside className="inspector">
+        <div className="inspector-tabs">
+          <button className={cn('inspector-tab', tab === 'ai' && 'active')} onClick={() => setTab('ai')}>
+            <Sparkles size={14} /> AI
+          </button>
+          <button className={cn('inspector-tab', tab === 'inspect' && 'active')} onClick={() => setTab('inspect')}>
+            <Braces size={14} /> Inspect
+            {selection && <span className="tab-dot" />}
+          </button>
+          <button className={cn('inspector-tab', tab === 'changes' && 'active')} onClick={() => setTab('changes')}>
+            <History size={14} /> Changes
+            {commits.length > 0 && <span className="tab-count">{commits.length}</span>}
+          </button>
+        </div>
+
+        {tab === 'ai' && (
+          <div className="ai-panel">
+            <div className="ai-scroll">
+              {messages.length === 0 && (
+                <div className="ai-empty">
+                  <span className="ai-orb">
+                    <Wand2 size={22} />
+                  </span>
+                  <h3>Edit with plain English</h3>
+                  <p>
+                    Describe the change and the agent reads your source, patches the right files, and
+                    commits the result.
+                  </p>
+                  <div className="suggestions">
+                    {[
+                      'Make the header sticky with a subtle blur',
+                      'Add a Sign up button next to the main call to action',
+                      'Improve spacing in the hero section',
+                      'Make this section use a two-column grid',
+                    ].map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        className="suggestion"
+                        onClick={() => (hasAi ? sendAi(suggestion) : onOpenSettings())}
+                      >
+                        <ArrowRight size={12} /> {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                  {!hasAi && (
+                    <button className="btn btn-outline btn-sm ai-connect" onClick={onOpenSettings}>
+                      <Settings size={13} /> Connect an AI provider
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {messages.map((message) => (
+                <div key={message.id} className={cn('msg', `msg-${message.role}`)}>
+                  <div className="msg-head">
+                    {message.role === 'user' ? (
+                      <>You</>
+                    ) : message.role === 'assistant' ? (
+                      <>
+                        <Sparkles size={12} /> LiveGrid agent
+                      </>
+                    ) : (
+                      <>Error</>
+                    )}
+                  </div>
+                  <div className="msg-body">{message.text}</div>
+                  {message.steps && message.steps.length > 0 && (
+                    <details className="msg-steps">
+                      <summary>
+                        {message.steps.length} agent step{message.steps.length === 1 ? '' : 's'}
+                      </summary>
+                      <div className="step-list">
+                        {message.steps.map((step, index) => (
+                          <div className="step" key={index}>
+                            <span className="step-tool">{step.tool}</span>
+                            <span className="step-detail">{step.detail || 'done'}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  {message.files && message.files.length > 0 && (
+                    <div className="msg-files">
+                      {message.files.slice(0, 6).map((file) => (
+                        <button key={file} className="file-chip" onClick={() => setFilePath(file)}>
+                          {file}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {message.commit && <div className="msg-commit">committed {message.commit}</div>}
+                </div>
+              ))}
+
+              {aiLoading && (
+                <div className="ai-thinking">
+                  <Spinner size={14} /> Reading the project and editing…
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {selection && (
+              <div className="selection-context">
+                <span>
+                  Using selected <code>&lt;{selection.tag}&gt;</code>
+                  {selection.text ? ` · ${selection.text.slice(0, 26)}` : ''}
+                </span>
+                <button onClick={() => setSelection(null)} aria-label="Remove selection">
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
+            <form
+              className="composer"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void sendAi()
+              }}
+            >
+              <textarea
+                value={aiInput}
+                onChange={(event) => setAiInput(event.target.value)}
+                placeholder={hasAi ? 'Describe a change to your site…' : 'Connect an AI provider to start…'}
+                rows={3}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault()
+                    void sendAi()
+                  }
+                }}
+              />
+              <div className="composer-bar">
+                <span className="composer-hint">
+                  <Sparkles size={11} /> edits real code
+                </span>
+                <button
+                  type="submit"
+                  className="btn btn-lime btn-sm"
+                  disabled={aiLoading || !aiInput.trim() || !hasAi}
+                >
+                  {aiLoading ? <Spinner size={12} /> : <Send size={12} />}
+                  {aiLoading ? 'Working' : 'Send'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {tab === 'inspect' && (
+          <div className="inspect-panel">
+            {!selection ? (
+              <div className="inspect-empty">
+                <span className="inspect-orb">
+                  <MousePointer2 size={21} />
+                </span>
+                <h3>Nothing selected</h3>
+                <p>Switch to Edit mode, then click any element in the preview to inspect it.</p>
+                <ol className="inspect-steps">
+                  <li>Select <strong>Edit</strong> in the toolbar</li>
+                  <li>Click an element on the page</li>
+                  <li>Drag it, resize it, or edit its text</li>
+                  <li>Open the AI tab for structural changes</li>
+                </ol>
+                {mode !== 'edit' && (
+                  <button className="btn btn-outline btn-sm" onClick={() => changeMode('edit')}>
+                    <MousePointer2 size={13} /> Enter Edit mode
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="inspect-content">
+                <div className="sel-card">
+                  <div className="sel-head">
+                    <span className="sel-tag">&lt;{selection.tag}&gt;</span>
+                    <span className="sel-label">{selection.classes[0] ? `.${selection.classes[0]}` : 'element'}</span>
+                  </div>
+                  <p className="sel-text">{selection.text || 'No text content'}</p>
+                </div>
+
+                <div className="kv">
+                  <span>Selector</span>
+                  <div className="selector-value">
+                    <code>{selection.selector}</code>
+                    <button className="icon-btn tiny" onClick={copySelector} title="Copy selector">
+                      {copiedSelector ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                </div>
+                <div className="kv">
+                  <span>Size</span>
+                  <strong>
+                    {Math.round(selection.rect.width)} × {Math.round(selection.rect.height)} px
+                  </strong>
+                </div>
+                <div className="kv">
+                  <span>Position</span>
+                  <strong>{selection.position}</strong>
+                </div>
+                <div className="kv">
+                  <span>Parent</span>
+                  <strong>
+                    &lt;{selection.parentTag}&gt; · {selection.parentDisplay}
+                  </strong>
+                </div>
+
+                {selection.classes.length > 0 && (
+                  <div className="class-row">
+                    {selection.classes.slice(0, 8).map((name) => (
+                      <span className="class-chip" key={name}>
+                        .{name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="path-line">{selection.path.join(' › ')}</div>
+
+                <div className="candidates">
+                  <div className="candidates-head">
+                    <span>Likely source</span>
+                    {locating && <Spinner size={11} />}
+                  </div>
+                  {!locating && candidates.length === 0 && (
+                    <p className="candidates-empty">
+                      No confident match. Ask the AI editor to make this change instead.
+                    </p>
+                  )}
+                  {candidates.map((candidate) => (
+                    <button
+                      key={`${candidate.path}:${candidate.line}`}
+                      className="candidate"
+                      onClick={() => setFilePath(candidate.path)}
+                      title={candidate.preview}
+                    >
+                      <span className="candidate-path">{candidate.path}</span>
+                      <span className="candidate-line">line {candidate.line}</span>
+                      <span className="candidate-preview">{candidate.preview}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inspect-note">
+                  <MessageSquare size={13} />
+                  <span>
+                    Drags are written as a reviewable CSS offset. For a layout-aware refactor, ask the AI
+                    agent to clean it up.
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'changes' && (
+          <div className="changes-panel">
+            <div className="changes-head">
+              <div>
+                <p className="kicker">Git history</p>
+                <h3>Every edit, tracked</h3>
+              </div>
+              <button className="icon-btn" onClick={() => void refreshChanges(true)} title="Refresh history">
+                <RefreshCw size={14} />
+              </button>
+            </div>
+
+            {dirty && (
+              <div className="dirty-banner">
+                Uncommitted changes exist in the workspace. The next LiveGrid edit will checkpoint them first.
+              </div>
+            )}
+
+            <div className="commit-list">
+              {commits.length === 0 && <p className="changes-empty">No commits yet.</p>}
+              {commits.map((commit) => (
+                <button
+                  key={commit.hash}
+                  className={cn('commit', selectedHash === commit.hash && 'active')}
+                  onClick={() => setSelectedHash(commit.hash)}
+                >
+                  <span className="commit-hash">{commit.hash}</span>
+                  <span className="commit-subject">{commit.subject}</span>
+                  <span className="commit-date">{relativeTime(commit.date)}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="diff-head">
+              <span>Diff</span>
+              {selectedHash && <code>{selectedHash}</code>}
+              {diffLoading && <Spinner size={11} />}
+            </div>
+            <div className="diff-scroll">
+              <DiffView diff={diff} empty="Select a commit to see its diff." />
+            </div>
+
+            <div className="changes-foot">
+              {canUndo ? (
+                <button className="btn btn-undo btn-sm" onClick={undoLatest} disabled={Boolean(busyAction)}>
+                  <RotateCcw size={13} /> Undo latest edit
+                </button>
+              ) : (
+                <span className="changes-hint">
+                  <Sparkles size={12} /> Make a change to create the first LiveGrid commit.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {filePath && <FileViewer projectId={project.id} filePath={filePath} onClose={() => setFilePath(null)} />}
+
+      {addTarget && (
+        <AddElementModal
+          target={addTarget}
+          initialKind={addKind}
+          projectStatic={project.stack.isStatic}
+          hasAi={hasAi}
+          busy={addBusy}
+          error={addError}
+          onClose={() => {
+            if (!addBusy) setAddTarget(null)
+          }}
+          onSubmit={submitAdd}
+        />
+      )}
+    </div>
+  )
+}
+
+function RunPanel({
+  project,
+  logs,
+  busyAction,
+  dockerAvailable,
+  onRun,
+  onRunDocker,
+}: {
+  project: Project
+  logs: string[]
+  busyAction: string | null
+  dockerAvailable: boolean
+  onRun: () => void
+  onRunDocker: () => void
+}) {
+  const busy = project.run.status === 'installing' || project.run.status === 'starting'
+  const error = project.run.status === 'error'
+  const tail = logs.slice(-6)
+
+  return (
+    <div className="run-panel">
+      <div className="run-grid-bg" aria-hidden="true" />
+      <div className="run-card">
+        <span className={cn('run-orb', error && 'error', busy && 'busy')}>
+          {busy ? <Spinner size={24} /> : error ? <X size={24} /> : <Play size={22} />}
+        </span>
+        {busy ? (
+          <>
+            <h2>
+              {project.run.status === 'installing' ? 'Installing dependencies' : 'Starting the dev server'}
+              <span className="dots-anim" />
+            </h2>
+            <p>
+              {project.stack.framework} · {project.stack.packageManager ?? 'static'} · this can take a
+              moment on the first run.
+            </p>
+          </>
+        ) : error ? (
+          <>
+            <h2>Could not launch</h2>
+            <p className="run-error">{project.run.error ?? 'The project stopped unexpectedly.'}</p>
+          </>
+        ) : (
+          <>
+            <h2>Ready to launch</h2>
+            <p>
+              LiveGrid will {project.stack.isStatic ? 'serve the static files' : 'install and start the dev server'}, then
+              drop the live page into the editable canvas.
+            </p>
+          </>
+        )}
+
+        <div className="run-badges">
+          <span className="badge">{project.stack.framework}</span>
+          <span className="badge">{project.stack.language.toUpperCase()}</span>
+          {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
+          {project.stack.hasCompose && <span className="badge">docker compose</span>}
+        </div>
+
+        {tail.length > 0 && (busy || error) && (
+          <div className="run-log-mini">
+            {tail.map((line, index) => (
+              <div key={index} className={/\b(error|failed|✕)\b/i.test(line) ? 'err' : ''}>
+                {line}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="run-actions">
+          <button className="btn btn-lime" onClick={onRun} disabled={busy || Boolean(busyAction)}>
+            {busy ? <><Spinner size={14} /> Working…</> : <><Play size={14} /> {error ? 'Retry' : 'Run project'}</>}
+          </button>
+          {project.stack.hasCompose && dockerAvailable && (
+            <button className="btn btn-outline" onClick={onRunDocker} disabled={busy || Boolean(busyAction)}>
+              <Container size={14} /> Run in Docker
+            </button>
+          )}
+        </div>
+
+        <div className="run-tips">
+          <span><Grid3X3 size={12} /> Grid overlay</span>
+          <span><MousePointer2 size={12} /> Drag to move</span>
+          <span><Sparkles size={12} /> AI edits</span>
+        </div>
+      </div>
+    </div>
+  )
+}
