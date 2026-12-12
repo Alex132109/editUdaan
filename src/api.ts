@@ -5,6 +5,7 @@ import type {
   LocateCandidate,
   MovePayload,
   PlacePayload,
+  PrInfo,
   Project,
   QuickResult,
   ResizePayload,
@@ -70,6 +71,12 @@ export const api = {
       `/api/projects/${id}/file?path=${encodeURIComponent(filePath)}`,
     ),
 
+  saveFile: (id: string, filePath: string, content: string) =>
+    request<{ path: string; commit: string | null }>(`/api/projects/${id}/file/save`, {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, content }),
+    }),
+
   locate: (id: string, payload: { text?: string; classes?: string[]; tag?: string; selector?: string }) =>
     request<{ candidates: LocateCandidate[] }>(`/api/projects/${id}/locate`, {
       method: 'POST',
@@ -117,6 +124,9 @@ export const api = {
 
   undo: (id: string) =>
     request<{ message: string; diff: string }>(`/api/projects/${id}/undo`, { method: 'POST' }),
+
+  requestPr: (id: string) =>
+    request<{ pr: PrInfo }>(`/api/projects/${id}/pr`, { method: 'POST' }),
 
   settings: () => request<SettingsPublic>('/api/settings'),
 

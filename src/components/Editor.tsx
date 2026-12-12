@@ -109,6 +109,7 @@ export default function Editor({
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [previewNonce, setPreviewNonce] = useState(0)
   const [filePath, setFilePath] = useState<string | null>(null)
+  const [editPath, setEditPath] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [commits, setCommits] = useState<CommitRow[]>([])
   const [dirty, setDirty] = useState(false)
@@ -328,6 +329,21 @@ export default function Editor({
       setTab('changes')
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Undo failed.', 'error')
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function requestPr() {
+    if (!canUndo) return
+    setBusyAction('Opening pull request…')
+    try {
+      const { pr } = await api.requestPr(project.id)
+      notify(`Pull request opened: ${pr.branch} → ${pr.base}`, 'success')
+      window.open(pr.url, '_blank', 'noopener,noreferrer')
+      await refreshChanges(true)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not open the pull request.', 'error')
     } finally {
       setBusyAction(null)
     }
@@ -592,7 +608,7 @@ export default function Editor({
           )}
         </div>
 
-        <FileTree projectId={project.id} onOpenFile={setFilePath} />
+        <FileTree projectId={project.id} onOpenFile={setFilePath} onEditFile={setEditPath} />
 
         <div className="side-foot">
           <div className="meta-row">
@@ -1092,9 +1108,14 @@ export default function Editor({
 
             <div className="changes-foot">
               {canUndo ? (
-                <button className="btn btn-undo btn-sm" onClick={undoLatest} disabled={Boolean(busyAction)}>
-                  <RotateCcw size={13} /> Undo latest edit
-                </button>
+                <>
+                  <button className="btn btn-undo btn-sm" onClick={undoLatest} disabled={Boolean(busyAction)}>
+                    <RotateCcw size={13} /> Undo latest edit
+                  </button>
+                  <button className="btn btn-pr btn-sm" onClick={requestPr} disabled={Boolean(busyAction)}>
+                    <GitBranch size={13} /> {busyAction === 'Opening pull request…' ? 'Opening PR…' : 'Request PR'}
+                  </button>
+                </>
               ) : (
                 <span className="changes-hint">
                   <Sparkles size={12} /> Make a change to create the first LiveGrid commit.
@@ -1106,6 +1127,20 @@ export default function Editor({
       </aside>
 
       {filePath && <FileViewer projectId={project.id} filePath={filePath} onClose={() => setFilePath(null)} />}
+
+      {editPath && (
+        <FileViewer
+          projectId={project.id}
+          filePath={editPath}
+          editable
+          onClose={() => setEditPath(null)}
+          onSaved={(commit) => {
+            notify(commit ? `Saved ${editPath} — commit ${commit}` : 'Saved. Nothing to commit.', 'success')
+            void refreshChanges(true)
+            reloadPreview()
+          }}
+        />
+      )}
 
       {addTarget && (
         <AddElementModal

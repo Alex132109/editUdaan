@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Pencil, Search } from 'lucide-react'
 import { api } from '../api'
 import { Spinner } from './Toasts'
 
 interface FileTreeProps {
   projectId: string
   onOpenFile: (path: string) => void
+  onEditFile: (path: string) => void
 }
 
 interface TreeNode {
@@ -50,11 +51,13 @@ function TreeRow({
   depth,
   forceOpen,
   onOpenFile,
+  onEditFile,
 }: {
   node: TreeNode
   depth: number
   forceOpen: boolean
   onOpenFile: (path: string) => void
+  onEditFile: (path: string) => void
 }) {
   const [open, setOpen] = useState(depth === 0)
   const isOpen = forceOpen || open
@@ -78,6 +81,7 @@ function TreeRow({
             depth={depth + 1}
             forceOpen={forceOpen}
             onOpenFile={onOpenFile}
+            onEditFile={onEditFile}
           />
         ))}
       </div>
@@ -85,19 +89,29 @@ function TreeRow({
   }
 
   return (
-    <button
-      className="tree-row tree-file"
-      style={{ paddingLeft: `${10 + depth * 14 + 14}px` }}
-      onClick={() => onOpenFile(node.path)}
-      title={node.path}
-    >
-      {fileIcon(node.name)}
-      <span className="tree-name">{node.name}</span>
-    </button>
+    <div className="tree-file-wrap" style={{ paddingLeft: `${depth * 14}px` }}>
+      <button
+        className="tree-row tree-file"
+        style={{ paddingLeft: `${10 + 14}px` }}
+        onClick={() => onOpenFile(node.path)}
+        title={node.path}
+      >
+        {fileIcon(node.name)}
+        <span className="tree-name">{node.name}</span>
+      </button>
+      <button
+        className="tree-edit-btn"
+        title={`Edit ${node.name}`}
+        aria-label={`Edit ${node.name}`}
+        onClick={() => onEditFile(node.path)}
+      >
+        <Pencil size={11} />
+      </button>
+    </div>
   )
 }
 
-export default function FileTree({ projectId, onOpenFile }: FileTreeProps) {
+export default function FileTree({ projectId, onOpenFile, onEditFile }: FileTreeProps) {
   const [files, setFiles] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -159,6 +173,7 @@ export default function FileTree({ projectId, onOpenFile }: FileTreeProps) {
               depth={0}
               forceOpen={Boolean(query.trim())}
               onOpenFile={onOpenFile}
+              onEditFile={onEditFile}
             />
           ))}
       </div>

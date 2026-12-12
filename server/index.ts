@@ -13,7 +13,9 @@ import { listProjectFiles, languageFor, locateSource, readTextFile } from './loc
 import { checkpointIfDirty, commitAll, hasChanges, listCommits, showCommit, undoLastEdit } from './gitops.js'
 import { quickAdd, quickMove, quickResize, quickText, type AddElementInput } from './quick.js'
 import { runAiEdit } from './ai.js'
+import { requestPullRequest } from './pr.js'
 import { findProject } from './projects.js'
+import { safeJoin } from './util.js'
 import type { ElementInfo, MovePayload, PlacePayload, ResizePayload, TextPayload } from '../shared/types.js'
 
 const app = Fastify({
@@ -189,6 +191,30 @@ app.get(
 )
 
 app.post(
+  '/api/projects/:id/file/save',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const project = findProject(id)
+    const body = (req.body ?? {}) as { path?: string; content?: string }
+    if (!body.path) throw new Error('A file path is required.')
+    if (typeof body.content !== 'string') throw new Error('File content is required.')
+    if (Buffer.byteLength(body.content, 'utf8') > 2 * 1024 * 1024) {
+      throw new Error('File is too large to save (max 2 MB).')
+    }
+    const absolute = safeJoin(project.dir, body.path)
+    if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) {
+      throw new Error('That file no longer exists in this project.')
+    }
+    const current = fs.readFileSync(absolute, 'utf8')
+    if (current.includes(String.fromCharCode(0))) throw new Error('Binary files cannot be edited here.')
+    if (current === body.content) return { path: body.path, commit: null }
+    fs.writeFileSync(absolute, body.content, 'utf8')
+    const commit = await commitAll(project.dir, `livedit: edit ${body.path}`)
+    return { path: body.path, commit }
+  }),
+)
+
+app.post(
   '/api/projects/:id/locate',
   safe(async (req) => {
     const { id } = req.params as { id: string }
@@ -293,6 +319,16 @@ app.post(
     const project = findProject(id)
     const message = await undoLastEdit(project.dir)
     return { message, diff: await showCommit(project.dir) }
+  }),
+)
+
+app.post(
+  '/api/projects/:id/pr',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const project = findProject(id)
+    const pr = await requestPullRequest(project)
+    return { pr }
   }),
 )
 

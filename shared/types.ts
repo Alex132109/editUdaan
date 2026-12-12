@@ -36,6 +36,14 @@ export interface Project {
   run: RunState
 }
 
+export interface PrInfo {
+  url: string
+  branch: string
+  base: string
+  title: string
+  commits: string[]
+}
+
 export interface SettingsPublic {
   baseUrl: string
   model: string

@@ -21,6 +21,8 @@ Everything runs on your machine. No database, no hosted backend, no account.
 - **Real code changes** — quick edits append scoped CSS rules or update static HTML; every change lands in the project's source and is committed as `livedit: …`.
 - **AI edits** — connect any OpenAI-compatible chat-completions provider. The agent can list/read/search/write frontend files, with checkpoints and automatic rollback if it fails.
 - **Git history built in** — the Changes tab shows every edit, its diff, and a one-click undo for LiveGrid commits.
+- **Edit any file directly** — the pencil button on each file in the left-hand tree opens an editable panel; **Save** writes the file and commits it as `livedit: edit …`.
+- **Request a PR** — from the Changes tab, push your LiveGrid commits to a `livedit/…` branch and open a pull request on GitHub (repos you have write access to).
 - **Docker support** — projects with a Compose file can run in containers when Docker is installed. Otherwise LiveGrid falls back to the host toolchain.
 - **Python apps** — Streamlit (and other `requirements.txt`) projects get their own virtual environment under `workspaces/.venvs`, dependencies installed on first run, and a free port.
 
