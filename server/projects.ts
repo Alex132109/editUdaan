@@ -60,7 +60,65 @@ export function detectStack(dir: string): StackInfo {
   let devScript: string | null = null
   let language: StackInfo['language'] = 'unknown'
 
-  if (hasPackageJson) {
+  // Python projects (Streamlit etc.)
+  const requirementsPath = path.join(dir, 'requirements.txt')
+  const hasRequirements = fs.existsSync(requirementsPath)
+  let pythonEntry: string | null = null
+  if (hasRequirements || fs.existsSync(path.join(dir, 'pyproject.toml'))) {
+    let requirements = ''
+    try {
+      requirements = fs.readFileSync(requirementsPath, 'utf8').toLowerCase()
+    } catch {
+      requirements = ''
+    }
+    const isStreamlit = /streamlit/.test(requirements)
+    const candidates = [
+      'app.py',
+      path.join('app', 'app.py'),
+      'main.py',
+      path.join('src', 'main.py'),
+      path.join('app', 'main.py'),
+    ]
+    const found = candidates.find((rel) => fs.existsSync(path.join(dir, rel)))
+    if (found) pythonEntry = found
+    if (!pythonEntry && isStreamlit) {
+      // Fall back to the first .py that imports streamlit (top 2 levels).
+      const scan = (relDir: string, depth: number): string | null => {
+        if (depth > 2) return null
+        let entries: fs.Dirent[]
+        try {
+          entries = fs.readdirSync(path.join(dir, relDir), { withFileTypes: true })
+        } catch {
+          return null
+        }
+        for (const entry of entries) {
+          if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '__pycache__') continue
+          const rel = relDir ? path.join(relDir, entry.name) : entry.name
+          if (entry.isDirectory()) {
+            const nested = scan(rel, depth + 1)
+            if (nested) return nested
+          } else if (entry.name.endsWith('.py')) {
+            try {
+              const text = fs.readFileSync(path.join(dir, rel), 'utf8').slice(0, 4000)
+              if (/\b(import streamlit|from streamlit)\b/.test(text)) return rel
+            } catch {
+              // ignore
+            }
+          }
+        }
+        return null
+      }
+      pythonEntry = scan('', 0)
+    }
+    if (!pythonEntry && fs.existsSync(path.join(dir, 'pyproject.toml'))) pythonEntry = null
+    if (hasRequirements || pythonEntry) {
+      framework = isStreamlit ? 'Streamlit (Python)' : 'Python'
+      language = 'python'
+      if (isStreamlit) devScript = 'streamlit'
+    }
+  }
+
+  if (hasPackageJson && !pythonEntry) {
     const pkg = readJsonFile<{
       scripts?: Record<string, string>
       dependencies?: Record<string, string>
@@ -68,7 +126,12 @@ export function detectStack(dir: string): StackInfo {
     }>(packageJsonPath)
     const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }
     const scripts = pkg?.scripts ?? {}
-    devScript = scripts.dev ?? scripts.start ?? scripts.serve ?? null
+    const scriptNames = Object.keys(scripts).filter((name) => typeof scripts[name] === 'string' && scripts[name].trim())
+    // Store the npm script NAME (dev/start/serve), not the command it runs.
+    devScript =
+      ['dev', 'start', 'serve'].find((name) => scriptNames.includes(name)) ??
+      scriptNames.find((name) => /^(dev|start|serve)([:.-]|$)/i.test(name)) ??
+      null
 
     if (deps.next) framework = 'Next.js'
     else if (deps.nuxt) framework = 'Nuxt'
@@ -88,7 +151,7 @@ export function detectStack(dir: string): StackInfo {
     language = 'html'
   }
 
-  const isStatic = !hasPackageJson && hasIndexHtml
+  const isStatic = !hasPackageJson && hasIndexHtml && !pythonEntry
 
   return {
     framework,
@@ -97,7 +160,9 @@ export function detectStack(dir: string): StackInfo {
     hasPackageJson,
     devScript,
     isStatic,
-    entryFile: hasIndexHtml ? 'index.html' : null,
+    entryFile: hasIndexHtml ? 'index.html' : pythonEntry,
+    python: Boolean(pythonEntry) || (language === 'python' && !hasPackageJson),
+    pythonEntry,
     hasDockerfile,
     hasCompose,
     dockerAvailable,

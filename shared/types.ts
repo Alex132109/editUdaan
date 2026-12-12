@@ -1,4 +1,4 @@
-export type RunMode = 'host' | 'static' | 'docker'
+export type RunMode = 'host' | 'static' | 'docker' | 'python'
 export type RunStatus = 'idle' | 'installing' | 'starting' | 'running' | 'stopped' | 'error'
 
 export interface RunState {
@@ -12,12 +12,14 @@ export interface RunState {
 
 export interface StackInfo {
   framework: string
-  language: 'ts' | 'js' | 'html' | 'unknown'
+  language: 'ts' | 'js' | 'html' | 'python' | 'unknown'
   packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun' | null
   hasPackageJson: boolean
   devScript: string | null
   isStatic: boolean
   entryFile: string | null
+  python: boolean
+  pythonEntry: string | null
   hasDockerfile: boolean
   hasCompose: boolean
   dockerAvailable: boolean

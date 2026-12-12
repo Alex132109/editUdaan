@@ -10,7 +10,7 @@ Everything runs on your machine. No database, no hosted backend, no account.
 
 ## Features
 
-- **Clone and run any frontend repo** — GitHub URL, `owner/repo`, or a local folder. Detects static HTML, Vite, Next.js, CRA, Vue, Svelte, Astro, and more.
+- **Clone and run any frontend repo** — GitHub URL, `owner/repo`, or a local folder. Detects static HTML, Vite, Next.js, CRA, Vue, Svelte, Astro, and more, plus Python/Streamlit apps.
 - **Live preview** — the real running site is proxied into the editor, with the visual overlay injected automatically.
 - **Visual editing**
   - Click to select any element and inspect its selector, size, position, and likely source file.
@@ -22,6 +22,7 @@ Everything runs on your machine. No database, no hosted backend, no account.
 - **AI edits** — connect any OpenAI-compatible chat-completions provider. The agent can list/read/search/write frontend files, with checkpoints and automatic rollback if it fails.
 - **Git history built in** — the Changes tab shows every edit, its diff, and a one-click undo for LiveGrid commits.
 - **Docker support** — projects with a Compose file can run in containers when Docker is installed. Otherwise LiveGrid falls back to the host toolchain.
+- **Python apps** — Streamlit (and other `requirements.txt`) projects get their own virtual environment under `workspaces/.venvs`, dependencies installed on first run, and a free port.
 
 ![LiveGrid home](docs/home.png)
 
@@ -29,6 +30,7 @@ Everything runs on your machine. No database, no hosted backend, no account.
 
 - **Node.js 20+** and **npm**
 - **Git**
+- **Python 3** *(optional)* — required only for Streamlit/Python projects; LiveGrid creates the virtual environment for you
 - **Docker Desktop** *(optional)* — for containerized projects and safer execution of untrusted repos
 - **AI provider** *(optional)* — needed for AI edits and for adding elements to framework projects. Quick move/resize/text edits work without a key on static HTML.
 
@@ -74,7 +76,7 @@ The **Inspect** panel shows the selected element, its selector, size, position, 
 1. Paste a GitHub URL such as `https://github.com/user/project`, or shorthand `user/project`.
 2. Optionally set a branch and a workspace name.
 3. Click **Import & open**. LiveGrid clones into `./workspaces`.
-4. If the project has a Compose file and Docker is available, the run dialog offers Docker mode. Otherwise it installs dependencies (if needed) and starts the project's dev/start script on a free local port.
+4. If the project has a Compose file and Docker is available, the run dialog offers Docker mode. Otherwise it installs dependencies (if needed) and starts the project's dev/start script on a free local port. Python projects are detected from `requirements.txt`: LiveGrid builds a virtual environment, runs `pip install -r requirements.txt`, and launches the Streamlit entry file.
 
 Imported repos keep their git history. LiveGrid adds local commits only; it does not push to your remote.
 
@@ -141,6 +143,8 @@ workspaces/    cloned projects (ignored)
 | Ports already in use | LiveGrid uses `4700`, `5173`, and `4848`. Stop the conflicting process; `5173` is strict. |
 | Preview is blank | Check the project's terminal log in the editor console. Make sure the dev server responds on its port. |
 | `npm install` fails | Install the project's required package manager (pnpm/yarn) or use its Docker setup. |
+| `No dev/start/serve script found` | The repo has no runnable JS script. Python projects need a `requirements.txt` (and ideally an `app.py`/`main.py`) so LiveGrid can detect and run them. |
+| Python app will not start | Install Python 3 and make sure it is on `PATH`. Dependencies are installed into `workspaces/.venvs/<project>`, not into the repo. |
 | Docker not detected | Start Docker Desktop, then reload; projects still run on the host without it. |
 | AI request fails | Check base URL, model name, key, and that the provider exposes `/chat/completions`. Local endpoints need no key. |
 | Undo is disabled | Only commits whose message starts with `livedit:` can be undone. |

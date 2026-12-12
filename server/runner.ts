@@ -7,13 +7,14 @@ import { broadcast, clearLogs, pushLog } from './bus.js'
 import { saveProjects } from './store.js'
 import {
   PREVIEW_PORT,
+  WORKSPACES_DIR,
   ensureDir,
   execFileSafe,
   getFreePort,
   stripAnsi,
   urlResponds,
 } from './util.js'
-import { isDockerAvailable } from './projects.js'
+import { isDockerAvailable, refreshProjectStack } from './projects.js'
 
 interface Runtime {
   child: ChildProcess | null
@@ -80,19 +81,34 @@ export async function startProject(
   const rt = runtime(project)
   rt.stopping = false
   clearLogs(project.id)
+  // Re-detect the stack so older imports (and Python projects) resolve correctly.
+  refreshProjectStack(project.id)
 
   const wantDocker = Boolean(options.docker && project.stack.hasCompose && isDockerAvailable())
   const mode: RunMode = wantDocker
     ? 'docker'
     : project.stack.isStatic
       ? 'static'
-      : 'host'
+      : project.stack.python && !project.stack.hasPackageJson
+        ? 'python'
+        : 'host'
 
-  if (mode === 'host' && !project.stack.devScript) {
+  const runScript = mode === 'host' ? resolveRunScript(project.dir, project.stack.devScript) : null
+  if (mode === 'host' && !runScript) {
     updateRun(project, {
       status: 'error',
       mode: null,
-      error: 'No dev/start script found in package.json. This project cannot be launched on the host.',
+      error: 'No dev/start/serve script was found in package.json. This project cannot be launched on the host.',
+    })
+    return
+  }
+  if (runScript) project.stack.devScript = runScript
+  if (mode === 'python' && !project.stack.pythonEntry) {
+    updateRun(project, {
+      status: 'error',
+      mode: null,
+      error:
+        'This looks like a Python project, but no entry file (app.py, main.py or a Streamlit script) was found. Add one, or run it with Docker.',
     })
     return
   }
@@ -116,7 +132,11 @@ export async function startProject(
     await startDocker(project, rt, options.port)
     return
   }
-  await startHost(project, rt, options.port)
+  if (mode === 'python') {
+    await startPython(project, rt, options.port)
+    return
+  }
+  await startHost(project, rt, options.port, runScript ?? undefined)
 }
 
 function startStatic(project: Project, rt: Runtime, preferredPort?: number): Promise<void> {
@@ -195,6 +215,37 @@ function startStatic(project: Project, rt: Runtime, preferredPort?: number): Pro
   })
 }
 
+function readPackageScripts(projectDir: string): Record<string, string> {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, unknown>
+    }
+    const scripts: Record<string, string> = {}
+    for (const [name, value] of Object.entries(pkg.scripts ?? {})) {
+      if (typeof value === 'string' && value.trim()) scripts[name] = value
+    }
+    return scripts
+  } catch {
+    return {}
+  }
+}
+
+/** Resolve the npm script name to run. Handles older imports that stored a command like "next dev". */
+function resolveRunScript(projectDir: string, candidate: string | null | undefined): string | null {
+  const scripts = readPackageScripts(projectDir)
+  const names = Object.keys(scripts)
+  const value = candidate?.trim()
+  if (value) {
+    if (scripts[value]) return value
+    const byCommand = names.find((name) => scripts[name].trim() === value)
+    if (byCommand) return byCommand
+  }
+  for (const name of ['dev', 'start', 'serve']) {
+    if (scripts[name]) return name
+  }
+  return names.find((name) => /^(dev|start|serve)([:.-]|$)/i.test(name)) ?? null
+}
+
 function packageManagerCommand(manager: Project['stack']['packageManager']): string {
   if (manager === 'pnpm') return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
   if (manager === 'yarn') return process.platform === 'win32' ? 'yarn.cmd' : 'yarn'
@@ -231,9 +282,154 @@ function runStreaming(
   })
 }
 
-async function startHost(project: Project, rt: Runtime, preferredPort?: number): Promise<void> {
+function pythonCommand(): string {
+  return process.platform === 'win32' ? 'python' : 'python3'
+}
+
+/** Virtual environments live outside the project folder so they never end up in git. */
+function venvDirFor(project: Project): string {
+  return path.join(WORKSPACES_DIR, '.venvs', path.basename(project.dir))
+}
+
+async function startPython(project: Project, rt: Runtime, preferredPort?: number): Promise<void> {
+  const entry = project.stack.pythonEntry
+  if (!entry) {
+    updateRun(project, { status: 'error', mode: null, error: 'No Python entry file was found in this project.' })
+    return
+  }
+  const venvDir = venvDirFor(project)
+  const venvPython = path.join(
+    venvDir,
+    process.platform === 'win32' ? 'Scripts' : 'bin',
+    process.platform === 'win32' ? 'python.exe' : 'python3',
+  )
+  const requirementsPath = path.join(project.dir, 'requirements.txt')
+  const marker = path.join(venvDir, '.lg-deps-ok')
+
+  try {
+    if (!fs.existsSync(venvPython)) {
+      updateRun(project, { status: 'installing', mode: 'python' })
+      pushLog(project.id, `▸ Creating a Python virtual environment…`)
+      const { stdout, stderr } = await execFileSafe(pythonCommand(), ['-m', 'venv', venvDir], {
+        cwd: project.dir,
+        timeout: 300_000,
+      })
+      for (const line of (stdout + stderr).split('\n')) if (line.trim()) pushLog(project.id, line)
+      if (!fs.existsSync(venvPython)) {
+        throw new Error('Could not create a Python virtual environment. Is Python installed and on PATH?')
+      }
+    }
+
+    const needsInstall =
+      fs.existsSync(requirementsPath) &&
+      (!fs.existsSync(marker) ||
+        fs.statSync(requirementsPath).mtimeMs > fs.statSync(marker).mtimeMs)
+    if (needsInstall) {
+      updateRun(project, { status: 'installing', mode: 'python' })
+      pushLog(project.id, '▸ Installing Python dependencies from requirements.txt…')
+      const { stdout, stderr } = await execFileSafe(
+        venvPython,
+        ['-m', 'pip', 'install', '-r', requirementsPath, '--disable-pip-version-check', '--quiet'],
+        { cwd: project.dir, timeout: 900_000, maxBuffer: 32 * 1024 * 1024 },
+      )
+      for (const line of (stdout + stderr).split('\n')) if (line.trim()) pushLog(project.id, line)
+      fs.writeFileSync(marker, String(Date.now()))
+      pushLog(project.id, '✓ Python dependencies installed')
+    }
+
+    if (rt.stopping) return
+    const port = await getFreePort(preferredPort && preferredPort > 1024 ? preferredPort : undefined)
+    rt.chosenPort = port
+    updateRun(project, { status: 'starting', mode: 'python', port, url: `http://127.0.0.1:${port}` })
+
+    const args =
+      project.stack.devScript === 'streamlit'
+        ? [
+            '-m',
+            'streamlit',
+            'run',
+            entry,
+            '--server.port',
+            String(port),
+            '--server.address',
+            '127.0.0.1',
+            '--server.headless',
+            'true',
+            '--server.enableCORS',
+            'false',
+            '--server.enableXsrfProtection',
+            'false',
+            '--browser.gatherUsageStats',
+            'false',
+          ]
+        : [entry]
+
+    pushLog(project.id, `$ ${venvPython} ${args.join(' ')}`)
+    const child = spawn(venvPython, args, {
+      cwd: project.dir,
+      env: { ...process.env, PYTHONUNBUFFERED: '1', FORCE_COLOR: '0' },
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    })
+    rt.child = child
+
+    const bufferLines = (data: Buffer) => {
+      for (const line of stripAnsi(data.toString()).split('\n')) {
+        if (!line.trim()) continue
+        pushLog(project.id, line)
+        const match = line.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)/i)
+        if (match) {
+          const detected = Number(match[1])
+          if (detected && project.run.port !== detected) {
+            rt.chosenPort = detected
+            updateRun(project, { port: detected, url: `http://127.0.0.1:${detected}` })
+          }
+        }
+      }
+    }
+    child.stdout?.on('data', bufferLines)
+    child.stderr?.on('data', bufferLines)
+    child.on('error', (error) => {
+      pushLog(project.id, `✕ Python process error: ${error.message}`)
+      updateRun(project, { status: 'error', error: error.message })
+    })
+    child.on('close', (code) => {
+      if (rt.stopping) return
+      pushLog(project.id, `▸ Python process exited with code ${code ?? 'unknown'}`)
+      updateRun(project, {
+        status: 'error',
+        error: `The Python app stopped unexpectedly (exit code ${code ?? 'unknown'}). Check the console.`,
+      })
+      rt.target = null
+    })
+
+    void waitForReady(project, rt)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    pushLog(project.id, `✕ Python start failed: ${detail}`)
+    updateRun(project, {
+      status: 'error',
+      mode: null,
+      error: `Python could not start this project. ${detail}`,
+    })
+  }
+}
+
+async function startHost(
+  project: Project,
+  rt: Runtime,
+  preferredPort?: number,
+  scriptName?: string,
+): Promise<void> {
   const manager = project.stack.packageManager ?? 'npm'
-  const script = project.stack.devScript!
+  const script = scriptName ?? resolveRunScript(project.dir, project.stack.devScript)
+  if (!script) {
+    updateRun(project, {
+      status: 'error',
+      error: 'No dev/start/serve script was found in package.json.',
+    })
+    return
+  }
   const pm = packageManagerCommand(manager)
 
   const nodeModules = path.join(project.dir, 'node_modules')
@@ -332,7 +528,7 @@ async function waitForReady(project: Project, rt: Runtime) {
         rt.target = url
         updateRun(project, {
           status: 'running',
-          mode: 'host',
+          mode: project.run.mode ?? 'host',
           port,
           url,
           error: null,

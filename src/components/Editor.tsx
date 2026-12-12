@@ -1158,7 +1158,8 @@ function RunPanel({
               <span className="dots-anim" />
             </h2>
             <p>
-              {project.stack.framework} · {project.stack.packageManager ?? 'static'} · this can take a
+              {project.stack.framework} ·{' '}
+              {project.stack.packageManager ?? (project.stack.python ? 'python' : 'static')} · this can take a
               moment on the first run.
             </p>
           </>
