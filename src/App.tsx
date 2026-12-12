@@ -93,6 +93,11 @@ export default function App() {
   const goHome = useCallback(() => {
     setActiveId(null)
     window.localStorage.removeItem(ACTIVE_KEY)
+    // Bring the import card back into view, even if Home is already open and scrolled down.
+    window.setTimeout(() => {
+      document.querySelector('.home')?.scrollTo({ top: 0, behavior: 'smooth' })
+      window.scrollTo({ top: 0 })
+    }, 60)
   }, [])
 
   return (

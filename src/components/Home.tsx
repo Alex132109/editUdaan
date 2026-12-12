@@ -253,7 +253,7 @@ export default function Home({ projects, dockerAvailable, onOpenProject, onOpenS
                 </span>
               </button>
             ))}
-            <button className="project-card project-card-new" onClick={() => setSource('')}>
+            <button className="project-card project-card-new" onClick={startNewWorkspace}>
               <Plus size={20} />
               <span>New workspace</span>
               <p>Import another repository or folder.</p>
