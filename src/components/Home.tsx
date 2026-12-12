@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowRight,
   FolderOpen,
@@ -21,6 +21,209 @@ interface HomeProps {
   onDeleteProject: (project: Project) => Promise<void>
   onOpenSettings: () => void
   notify: (text: string, kind?: ToastKind) => void
+}
+
+const HOLD_MS = 4000
+const RING_CIRCUMFERENCE = 2 * Math.PI * 20
+
+interface Spark {
+  id: number
+  dx: number
+  dy: number
+  delay: number
+  size: number
+  color: string
+}
+
+interface ProjectCardProps {
+  project: Project
+  deleting: boolean
+  onOpen: () => void
+  onDelete: () => Promise<void>
+}
+
+function ProjectCard({ project, deleting, onOpen, onDelete }: ProjectCardProps) {
+  const [holding, setHolding] = useState(false)
+  const [holdProgress, setHoldProgress] = useState(0)
+  const [shattering, setShattering] = useState(false)
+  const [sparks, setSparks] = useState<Spark[]>([])
+  const rafRef = useRef<number | null>(null)
+  const deleteTimerRef = useRef<number | null>(null)
+  const startRef = useRef(0)
+  const suppressClickRef = useRef(false)
+  const completedRef = useRef(false)
+  const attemptedDeleteRef = useRef(false)
+  const sparkIdRef = useRef(0)
+
+  function stopAnimation() {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+  }
+
+  useEffect(
+    () => () => {
+      stopAnimation()
+      if (deleteTimerRef.current !== null) window.clearTimeout(deleteTimerRef.current)
+    },
+    [],
+  )
+
+  // A failed delete (e.g. folder locked) restores the card after the burst.
+  useEffect(() => {
+    if (!shattering || deleting || !attemptedDeleteRef.current) return
+    const timer = window.setTimeout(() => {
+      attemptedDeleteRef.current = false
+      completedRef.current = false
+      setShattering(false)
+      setSparks([])
+      setHoldProgress(0)
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [deleting, shattering])
+
+  function completeHold() {
+    if (completedRef.current) return
+    completedRef.current = true
+    stopAnimation()
+    setHolding(false)
+    setHoldProgress(1)
+    const palette = ['#ff6b6b', '#ffa94d', '#ffe066', '#ff8787']
+    setSparks(
+      Array.from({ length: 28 }, () => ({
+        id: ++sparkIdRef.current,
+        dx: (Math.random() - 0.5) * 300,
+        dy: (Math.random() - 0.5) * 220,
+        delay: Math.random() * 150,
+        size: 2 + Math.random() * 4,
+        color: palette[Math.floor(Math.random() * palette.length)],
+      })),
+    )
+    setShattering(true)
+    deleteTimerRef.current = window.setTimeout(() => {
+      attemptedDeleteRef.current = true
+      void onDelete()
+    }, 640)
+  }
+
+  function beginHold(event: React.PointerEvent<HTMLButtonElement>) {
+    if (deleting || shattering) return
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    completedRef.current = false
+    attemptedDeleteRef.current = false
+    startRef.current = performance.now()
+    setHolding(true)
+    setHoldProgress(0)
+    const tick = () => {
+      const progress = Math.min(1, (performance.now() - startRef.current) / HOLD_MS)
+      setHoldProgress(progress)
+      if (progress >= 1) {
+        completeHold()
+        return
+      }
+      rafRef.current = requestAnimationFrame(tick)
+    }
+    rafRef.current = requestAnimationFrame(tick)
+  }
+
+  function endHold() {
+    if (completedRef.current) return
+    if (performance.now() - startRef.current > 300) suppressClickRef.current = true
+    stopAnimation()
+    setHolding(false)
+    setHoldProgress(0)
+  }
+
+  function handleClick() {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false
+      return
+    }
+    if (completedRef.current || shattering) return
+    onOpen()
+  }
+
+  const overlayActive = holding || shattering || deleting
+  const glowIntensity = shattering || deleting ? 1 : holdProgress
+  const label = deleting || shattering
+    ? 'Deleting…'
+    : holding
+      ? `Keep holding… ${Math.round(holdProgress * 100)}%`
+      : 'Hold to delete'
+
+  return (
+    <div
+      className={`project-card-wrap${holding ? ' holding' : ''}${shattering ? ' shattering' : ''}${deleting ? ' deleting' : ''}`}
+      data-project-id={project.id}
+      style={{ '--hold': glowIntensity } as CSSProperties}
+    >
+      <button
+        className="project-card"
+        title={`Open ${project.name} — hold for 4 seconds to delete`}
+        onClick={handleClick}
+        onPointerDown={beginHold}
+        onPointerUp={endHold}
+        onPointerLeave={endHold}
+        onPointerCancel={endHold}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <div className="project-card-top">
+          <span className="project-avatar">{project.name.slice(0, 2).toUpperCase()}</span>
+          <span className={`status-pill status-${project.run.status}`}>
+            <span className="status-dot" />
+            {statusLabel(project.run.status)}
+          </span>
+        </div>
+        <h3>{project.name}</h3>
+        <p className="project-source">{shortSource(project.source)}</p>
+        <div className="project-meta">
+          <span className="badge">{project.stack.framework}</span>
+          {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
+          <span className="project-time">{relativeTime(project.createdAt)}</span>
+        </div>
+        <span className="project-open">
+          Open workspace <ArrowRight size={14} />
+        </span>
+        <span className={`hold-overlay${overlayActive ? ' active' : ''}`} aria-hidden={!overlayActive}>
+          <span className="hold-center">
+            <svg className="hold-ring" viewBox="0 0 48 48">
+              <circle className="hold-ring-bg" cx="24" cy="24" r="20" />
+              <circle
+                className="hold-ring-fg"
+                cx="24"
+                cy="24"
+                r="20"
+                style={{ strokeDashoffset: RING_CIRCUMFERENCE * (1 - holdProgress) }}
+              />
+            </svg>
+            <Trash2 size={16} />
+          </span>
+          <span className="hold-label">{label}</span>
+        </span>
+      </button>
+      {shattering && (
+        <>
+          <span className="burst-glow" />
+          {sparks.map((spark) => (
+            <span
+              key={spark.id}
+              className="spark"
+              style={{
+                '--dx': `${spark.dx}px`,
+                '--dy': `${spark.dy}px`,
+                animationDelay: `${spark.delay}ms`,
+                width: `${spark.size}px`,
+                height: `${spark.size}px`,
+                background: spark.color,
+                color: spark.color,
+              } as CSSProperties}
+            />
+          ))}
+        </>
+      )}
+    </div>
+  )
 }
 
 export default function Home({
@@ -51,10 +254,6 @@ export default function Home({
   }
 
   async function handleDelete(project: Project) {
-    const confirmed = window.confirm(
-      `Delete "${project.name}"?\n\nThe cloned folder in ./workspaces is removed from disk. This cannot be undone.`,
-    )
-    if (!confirmed) return
     setDeletingId(project.id)
     try {
       await onDeleteProject(project)
@@ -252,6 +451,7 @@ export default function Home({
             <div>
               <p className="kicker">Pick up where you left off</p>
               <h2>Recent workspaces</h2>
+              <p className="hold-hint">Hold a card for 4 seconds to delete it.</p>
             </div>
             <button className="btn btn-ghost btn-sm" onClick={onOpenSettings}>
               Settings
@@ -259,36 +459,13 @@ export default function Home({
           </div>
           <div className="project-grid">
             {projects.map((project) => (
-              <div className="project-card-wrap" key={project.id}>
-                <button className="project-card" onClick={() => onOpenProject(project)}>
-                  <div className="project-card-top">
-                    <span className="project-avatar">{project.name.slice(0, 2).toUpperCase()}</span>
-                    <span className={`status-pill status-${project.run.status}`}>
-                      <span className="status-dot" />
-                      {statusLabel(project.run.status)}
-                    </span>
-                  </div>
-                  <h3>{project.name}</h3>
-                  <p className="project-source">{shortSource(project.source)}</p>
-                  <div className="project-meta">
-                    <span className="badge">{project.stack.framework}</span>
-                    {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
-                    <span className="project-time">{relativeTime(project.createdAt)}</span>
-                  </div>
-                  <span className="project-open">
-                    Open workspace <ArrowRight size={14} />
-                  </span>
-                </button>
-                <button
-                  className="project-delete"
-                  title={`Delete ${project.name}`}
-                  aria-label={`Delete ${project.name}`}
-                  disabled={deletingId === project.id}
-                  onClick={() => void handleDelete(project)}
-                >
-                  {deletingId === project.id ? <Spinner size={12} /> : <Trash2 size={13} />}
-                </button>
-              </div>
+              <ProjectCard
+                key={project.id}
+                project={project}
+                deleting={deletingId === project.id}
+                onOpen={() => onOpenProject(project)}
+                onDelete={() => handleDelete(project)}
+              />
             ))}
             <button className="project-card project-card-new" onClick={startNewWorkspace}>
               <Plus size={20} />

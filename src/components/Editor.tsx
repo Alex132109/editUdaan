@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Container,
   Copy,
-  ExternalLink,
   GitBranch,
   Grid3X3,
   History,
@@ -582,6 +581,7 @@ export default function Editor({
   }, [])
 
   const previewSrc = `${PREVIEW_ORIGIN}/p/${project.id}/?lg=${previewNonce}`
+  const previewDisplay = `${PREVIEW_ORIGIN.replace('http://', '')}/p/${project.id.slice(0, 8)}/`
   const initials = project.name.slice(0, 2).toUpperCase()
 
   return (
@@ -701,11 +701,6 @@ export default function Editor({
             <button className="tool-btn" onClick={() => reloadPreview(false)} title="Reload preview" disabled={!isRunning}>
               <RefreshCw size={15} />
             </button>
-            {project.run.url && (
-              <a className="tool-btn" href={project.run.url} target="_blank" rel="noreferrer" title="Open live site">
-                <ExternalLink size={15} />
-              </a>
-            )}
             <button
               className={cn('tool-btn', consoleOpen && 'on')}
               onClick={() => setConsoleOpen((value) => !value)}
@@ -743,9 +738,11 @@ export default function Editor({
                     <i />
                     <i />
                   </span>
-                  <span className="frame-url">{project.run.url}</span>
+                  <span className="frame-url" title="This in-app browser is the live site with editing enabled">
+                    {previewDisplay}
+                  </span>
                   <span className="frame-live">
-                    <span /> live preview
+                    <span /> in-app browser · editable
                   </span>
                   <button className="frame-reload" onClick={() => reloadPreview(false)} title="Reload">
                     <RefreshCw size={12} />

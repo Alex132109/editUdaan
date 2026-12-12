@@ -904,40 +904,186 @@ pre {
   position: relative;
   display: flex;
   min-width: 0;
+  --hold: 0;
+}
+.project-card-wrap::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: calc(var(--radius) + 6px);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: radial-gradient(62% 82% at 50% 50%, rgba(255, 86, 72, 0.55), rgba(255, 46, 46, 0.18) 55%, transparent 75%);
+  filter: blur(14px);
+  transition: opacity 0.12s ease;
+}
+.project-card-wrap.holding::after,
+.project-card-wrap.deleting::after {
+  opacity: calc(0.18 + var(--hold) * 0.82);
 }
 .project-card-wrap .project-card {
+  position: relative;
+  z-index: 1;
   flex: 1;
   width: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
 }
-.project-delete {
+.hold-hint {
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+}
+.project-card-wrap.holding .project-card {
+  border-color: rgba(255, 84, 84, calc(0.3 + var(--hold) * 0.7));
+  background:
+    radial-gradient(120% 120% at 50% 0%, rgba(255, 72, 64, calc(0.08 + var(--hold) * 0.34)), transparent 68%),
+    var(--panel-2);
+  box-shadow:
+    0 0 0 1px rgba(255, 92, 92, calc(0.22 + var(--hold) * 0.53)),
+    0 0 calc(12px + var(--hold) * 48px) rgba(255, 52, 52, calc(0.12 + var(--hold) * 0.52)),
+    inset 0 0 calc(14px + var(--hold) * 46px) rgba(255, 44, 44, calc(0.04 + var(--hold) * 0.16));
+  transform: none;
+}
+.project-card-wrap.deleting .project-card {
+  border-color: rgba(255, 84, 84, 0.8);
+  box-shadow:
+    0 0 0 1px rgba(255, 92, 92, 0.75),
+    0 0 60px rgba(255, 52, 52, 0.6),
+    inset 0 0 60px rgba(255, 44, 44, 0.2);
+  transform: none;
+}
+.project-card-wrap.shattering .project-card {
+  animation: card-shatter 0.62s cubic-bezier(0.3, 0.7, 0.4, 1) forwards;
+  transform-origin: center;
+}
+.hold-overlay {
   position: absolute;
-  right: 9px;
-  bottom: 9px;
-  display: inline-flex;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 24px;
-  border: 1px solid var(--line-2);
-  border-radius: 6px;
-  background: var(--panel-2);
-  color: var(--muted);
-  opacity: 0.55;
-  cursor: pointer;
-  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  gap: 9px;
+  border-radius: inherit;
+  background: radial-gradient(
+    78% 78% at 50% 48%,
+    rgba(58, 12, 15, calc(0.62 + var(--hold) * 0.24)),
+    rgba(18, 8, 10, 0.58)
+  );
+  backdrop-filter: blur(1.5px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  z-index: 2;
 }
-.project-card-wrap:hover .project-delete,
-.project-delete:focus-visible {
+.hold-overlay.active {
   opacity: 1;
 }
-.project-delete:hover:not(:disabled) {
-  color: #ff9d9d;
-  border-color: rgba(255, 128, 128, 0.35);
-  background: var(--red-dim);
+.hold-center {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  color: #ff9a9a;
 }
-.project-delete:disabled {
-  opacity: 0.6;
-  cursor: default;
+.hold-ring {
+  position: absolute;
+  inset: 0;
+  width: 48px;
+  height: 48px;
+  transform: rotate(-90deg);
+}
+.hold-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.hold-ring-bg {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+.hold-ring-fg {
+  stroke: #ff6363;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 5px rgba(255, 80, 80, 0.65));
+}
+.hold-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffb3b3;
+}
+.burst-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 3;
+  background: radial-gradient(circle, rgba(255, 110, 90, 0.55), rgba(255, 80, 80, 0.18) 45%, transparent 70%);
+  animation: burst-glow 0.65s ease-out forwards;
+}
+.spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 4;
+  box-shadow: 0 0 7px currentColor;
+  animation: spark-fly 0.7s cubic-bezier(0.15, 0.65, 0.35, 1) forwards;
+}
+@keyframes card-shatter {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  18% {
+    transform: scale(1.03) rotate(-0.7deg);
+  }
+  40% {
+    transform: scale(0.98) rotate(0.6deg);
+  }
+  70% {
+    opacity: 0.7;
+    transform: scale(0.94) rotate(-0.3deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.8);
+    filter: blur(1px);
+  }
+}
+@keyframes burst-glow {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(9);
+  }
+}
+@keyframes spark-fly {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.2);
+  }
 }
 .project-card:hover {
   border-color: var(--line-3);
