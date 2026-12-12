@@ -119,6 +119,9 @@ export default function Editor({
   const [aiInput, setAiInput] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
   const [copiedSelector, setCopiedSelector] = useState(false)
+  const [portPrompt, setPortPrompt] = useState<{ docker: boolean } | null>(null)
+  const [portValue, setPortValue] = useState('3000')
+  const [portError, setPortError] = useState('')
 
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
@@ -137,7 +140,12 @@ export default function Editor({
   function reloadPreview(clearSelection = true) {
     if (reloadTimer.current) window.clearTimeout(reloadTimer.current)
     reloadTimer.current = window.setTimeout(() => {
-      setPreviewNonce((value) => value + 1)
+      const frame = iframeRef.current?.contentWindow
+      if (frame) {
+        frame.postMessage({ source: 'livegrid-editor', type: 'lg:reload' }, '*')
+      } else {
+        setPreviewNonce((value) => value + 1)
+      }
       if (clearSelection) setSelection(null)
     }, 500)
   }
@@ -194,11 +202,9 @@ export default function Editor({
       const result = await action()
       notify(result.message, result.commit ? 'success' : 'info')
       await refreshChanges(true)
-      if (result.commit) {
-        reloadPreview()
-      }
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Visual edit failed.', 'error')
+      reloadPreview()
     } finally {
       setBusyAction(null)
     }
@@ -348,14 +354,41 @@ export default function Editor({
     }
   }
 
-  async function launch(docker = false) {
+  function launch(docker = false) {
+    const remembered = Number(window.localStorage.getItem(`livegrid.port.${project.id}`))
+    const fallback =
+      project.run.port ??
+      (Number.isInteger(remembered) && remembered >= 1024 && remembered <= 65535 ? remembered : 3000)
+    setPortValue(String(fallback))
+    setPortError('')
+    setPortPrompt({ docker })
+  }
+
+  async function launchOnPort(event: React.FormEvent) {
+    event.preventDefault()
+    if (!portPrompt) return
+    const port = Number(portValue.trim())
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      setPortError('Enter a port between 1024 and 65535.')
+      return
+    }
+    const docker = portPrompt.docker
+    setPortError('')
+    setBusyAction('Starting…')
     try {
-      const { project: updated } = await api.run(project.id, { docker })
+      const { project: updated } = await api.run(project.id, { docker, port })
+      window.localStorage.setItem(`livegrid.port.${project.id}`, String(port))
+      setPortPrompt(null)
       onProjectUpdate(updated)
-      notify(docker ? 'Starting the Docker container…' : 'Starting the project…', 'info')
+      notify(
+        docker ? `Starting Docker on port ${port}…` : `Starting on http://127.0.0.1:${port}…`,
+        'info',
+      )
       setConsoleOpen(true)
     } catch (error) {
-      notify(error instanceof Error ? error.message : 'Could not start the project.', 'error')
+      setPortError(error instanceof Error ? error.message : 'Could not start the project.')
+    } finally {
+      setBusyAction(null)
     }
   }
 
@@ -1152,6 +1185,89 @@ export default function Editor({
           }}
           onSubmit={submitAdd}
         />
+      )}
+
+      {portPrompt && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !busyAction) setPortPrompt(null)
+          }}
+        >
+          <form
+            className="modal port-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Choose a port"
+            onSubmit={launchOnPort}
+          >
+            <div className="modal-head">
+              <div>
+                <p className="kicker">Local dev server</p>
+                <h2>Choose a port</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => !busyAction && setPortPrompt(null)}
+                aria-label="Close"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <p className="port-note">
+                {project.name} will run at this exact port on your machine. If the port is taken, LiveGrid
+                asks you to pick another one instead of choosing a random port.
+              </p>
+              <label className="field">
+                <span className="field-label">
+                  Port <em>1024–65535</em>
+                </span>
+                <input
+                  className="input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={portValue}
+                  onChange={(event) => {
+                    setPortValue(event.target.value.replace(/\D/g, '').slice(0, 5))
+                    setPortError('')
+                  }}
+                  autoFocus
+                  spellCheck={false}
+                />
+              </label>
+              <div className="port-preview">
+                http://127.0.0.1:{portValue.trim() || '—'}
+              </div>
+              {portError && <div className="form-error">{portError}</div>}
+            </div>
+
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setPortPrompt(null)}
+                disabled={Boolean(busyAction)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-lime" disabled={Boolean(busyAction)}>
+                {busyAction ? (
+                  <>
+                    <Spinner size={14} /> Starting…
+                  </>
+                ) : (
+                  <>
+                    <Play size={14} /> Run on port {portValue.trim() || '—'}
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   )

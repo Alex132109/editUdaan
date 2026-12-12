@@ -11,6 +11,7 @@ import {
   ensureDir,
   execFileSafe,
   getFreePort,
+  isPortFree,
   stripAnsi,
   urlResponds,
 } from './util.js'
@@ -113,6 +114,19 @@ export async function startProject(
     return
   }
 
+  if (options.port !== undefined) {
+    if (!Number.isInteger(options.port) || options.port < 1024 || options.port > 65535) {
+      updateRun(project, { status: 'error', mode: null, error: 'Choose a port between 1024 and 65535.' })
+      return
+    }
+    if (!(await isPortFree(options.port))) {
+      const message = `Port ${options.port} is already in use. Choose another port.`
+      updateRun(project, { status: 'error', mode: null, error: message })
+      pushLog(project.id, `✕ ${message}`)
+      return
+    }
+  }
+
   ensureDir(path.dirname(project.dir))
   updateRun(project, {
     status: mode === 'static' ? 'starting' : 'installing',
@@ -142,7 +156,7 @@ export async function startProject(
 function startStatic(project: Project, rt: Runtime, preferredPort?: number): Promise<void> {
   return new Promise(async (resolve) => {
     try {
-      const port = await getFreePort(preferredPort)
+      const port = preferredPort ?? (await getFreePort())
       const server = http.createServer((req, res) => {
         const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0])
         let filePath = path.join(project.dir, path.normalize(urlPath).replace(/^(\.\.[/\\])+/, ''))
@@ -338,7 +352,7 @@ async function startPython(project: Project, rt: Runtime, preferredPort?: number
     }
 
     if (rt.stopping) return
-    const port = await getFreePort(preferredPort && preferredPort > 1024 ? preferredPort : undefined)
+    const port = preferredPort ?? (await getFreePort())
     rt.chosenPort = port
     updateRun(project, { status: 'starting', mode: 'python', port, url: `http://127.0.0.1:${port}` })
 
@@ -451,7 +465,7 @@ async function startHost(
   }
 
   if (rt.stopping) return
-  const port = await getFreePort(preferredPort && preferredPort > 1024 ? preferredPort : undefined)
+  const port = preferredPort ?? (await getFreePort())
   rt.chosenPort = port
   updateRun(project, { status: 'starting', port, url: `http://127.0.0.1:${port}` })
 

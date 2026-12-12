@@ -416,7 +416,6 @@
     var drag = state.drag
     if (!drag) return
     state.drag = null
-    drag.el.style.translate = ''
     if (drag.moved && (drag.dx !== 0 || drag.dy !== 0)) {
       var dropParent = drag.el.parentElement
       var computed = getComputedStyle(drag.el)
@@ -424,20 +423,25 @@
       var baseTop = parseFloat(computed.top)
       if (!isFinite(baseLeft)) baseLeft = 0
       if (!isFinite(baseTop)) baseTop = 0
-      var positioned =
-        computed.position === 'relative' ||
-        computed.position === 'absolute' ||
-        computed.position === 'fixed'
+      var positioned = computed.position && computed.position !== 'static'
+      var offsetX = (positioned ? baseLeft : 0) + drag.dx
+      var offsetY = (positioned ? baseTop : 0) + drag.dy
+      // Describe before applying the final inline offset so the source writer
+      // still sees the element's original positioning mode.
+      var info = describe(drag.el)
+      drag.el.style.translate = ''
+      if (!positioned) drag.el.style.position = 'relative'
+      drag.el.style.left = offsetX + 'px'
+      drag.el.style.top = offsetY + 'px'
       post('lg:move', {
-        element: describe(drag.el),
+        element: info,
         delta: { x: drag.dx, y: drag.dy },
-        offset: {
-          x: (positioned ? baseLeft : 0) + drag.dx,
-          y: (positioned ? baseTop : 0) + drag.dy,
-        },
+        offset: { x: offsetX, y: offsetY },
         dropParent: dropParent ? describe(dropParent) : null,
         gridSize: state.grid.size,
       })
+    } else {
+      drag.el.style.translate = ''
     }
     refreshSelectionUi()
     ui.tip.style.display = 'none'
@@ -456,6 +460,7 @@
       startH: rect.height,
       width: rect.width,
       height: rect.height,
+      info: describe(state.selected),
     }
   }
 
@@ -484,10 +489,19 @@
     var resize = state.resize
     if (!resize) return
     state.resize = null
-    resize.el.style.width = ''
-    resize.el.style.height = ''
+    // Keep the resized box on screen instead of clearing it and forcing a
+    // full preview reload.
+    resize.el.style.width = resize.width + 'px'
+    resize.el.style.height = resize.height + 'px'
+    resize.el.style.boxSizing = 'border-box'
+    if (resize.width > resize.startW + 1) resize.el.style.maxWidth = 'none'
+    if (resize.height > resize.startH + 1) resize.el.style.maxHeight = 'none'
+    var display = resize.info && resize.info.display ? resize.info.display : getComputedStyle(resize.el).display
+    if (display.indexOf('inline') === 0 && display !== 'inline-block') {
+      resize.el.style.display = 'inline-block'
+    }
     post('lg:resize', {
-      element: describe(resize.el),
+      element: resize.info || describe(resize.el),
       width: resize.width,
       height: resize.height,
     })
@@ -619,6 +633,8 @@
     } else if (data.type === 'lg:clear-selection') {
       state.selected = null
       hideUi()
+    } else if (data.type === 'lg:reload') {
+      window.location.reload()
     } else if (data.type === 'lg:ping') {
       post('lg:ready', { title: document.title, url: location.href })
     }

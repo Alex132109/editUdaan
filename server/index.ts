@@ -3,7 +3,7 @@ import path from 'node:path'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
-import { BRIDGE_PORT, PREVIEW_PORT, ROOT } from './util.js'
+import { BRIDGE_PORT, PREVIEW_PORT, ROOT, isPortFree } from './util.js'
 import { addClient, logs, removeClient } from './bus.js'
 import { listProjects, removeProject, saveSettings, settings } from './store.js'
 import { detectDocker, importDemo, importProject } from './projects.js'
@@ -134,12 +134,22 @@ app.get(
 
 app.post(
   '/api/projects/:id/run',
-  safe(async (req) => {
+  safe(async (req, reply) => {
     const { id } = req.params as { id: string }
     const project = findProject(id)
     const body = (req.body ?? {}) as Record<string, unknown>
     const docker = body.docker === true
     const port = typeof body.port === 'number' && Number.isFinite(body.port) ? body.port : undefined
+    if (port !== undefined) {
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        reply.code(400)
+        return { error: 'Choose a port between 1024 and 65535.' }
+      }
+      if (!(await isPortFree(port))) {
+        reply.code(409)
+        return { error: `Port ${port} is already in use. Choose another port.` }
+      }
+    }
     void startProject(project, { docker, port }).catch((error) => {
       console.error('startProject failed', error)
     })
