@@ -51,6 +51,9 @@ export const api = {
 
   demo: () => request<{ project: Project }>('/api/projects/demo', { method: 'POST' }),
 
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
+
   run: (id: string, payload: { docker?: boolean; port?: number } = {}) =>
     request<{ project: Project }>(`/api/projects/${id}/run`, {
       method: 'POST',

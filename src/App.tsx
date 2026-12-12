@@ -100,6 +100,15 @@ export default function App() {
     }, 60)
   }, [])
 
+  const deleteProject = useCallback(
+    async (project: Project) => {
+      await api.deleteProject(project.id)
+      setProjects((current) => current.filter((item) => item.id !== project.id))
+      if (activeId === project.id) goHome()
+    },
+    [activeId, goHome],
+  )
+
   return (
     <div className="app">
       <header className="topbar">
@@ -175,6 +184,7 @@ export default function App() {
           projects={projects}
           dockerAvailable={dockerAvailable}
           onOpenProject={openProject}
+          onDeleteProject={deleteProject}
           onOpenSettings={() => setSettingsOpen(true)}
           notify={notify}
         />

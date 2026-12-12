@@ -5,9 +5,9 @@ import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
 import { BRIDGE_PORT, PREVIEW_PORT, ROOT } from './util.js'
 import { addClient, logs, removeClient } from './bus.js'
-import { listProjects, saveSettings, settings } from './store.js'
+import { listProjects, removeProject, saveSettings, settings } from './store.js'
 import { detectDocker, importDemo, importProject } from './projects.js'
-import { cleanupAll, startProject, stopProject } from './runner.js'
+import { cleanupAll, disposeRuntime, startProject, stopProject } from './runner.js'
 import { startPreviewProxy } from './preview.js'
 import { listProjectFiles, languageFor, locateSource, readTextFile } from './locate.js'
 import { checkpointIfDirty, commitAll, hasChanges, listCommits, showCommit, undoLastEdit } from './gitops.js'
@@ -15,7 +15,7 @@ import { quickAdd, quickMove, quickResize, quickText, type AddElementInput } fro
 import { runAiEdit } from './ai.js'
 import { requestPullRequest } from './pr.js'
 import { findProject } from './projects.js'
-import { safeJoin } from './util.js'
+import { WORKSPACES_DIR, safeJoin } from './util.js'
 import type { ElementInfo, MovePayload, PlacePayload, ResizePayload, TextPayload } from '../shared/types.js'
 
 const app = Fastify({
@@ -329,6 +329,32 @@ app.post(
     const project = findProject(id)
     const pr = await requestPullRequest(project)
     return { pr }
+  }),
+)
+
+app.delete(
+  '/api/projects/:id',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const project = findProject(id)
+    const workspaceRoot = path.resolve(WORKSPACES_DIR)
+    const projectDir = path.resolve(project.dir)
+    if (!projectDir.startsWith(workspaceRoot + path.sep)) {
+      throw new Error('Refusing to delete a folder outside the LiveGrid workspaces directory.')
+    }
+    await stopProject(project)
+    disposeRuntime(id)
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    // Python projects keep their virtual environment next to the workspaces.
+    fs.rmSync(path.join(workspaceRoot, '.venvs', path.basename(projectDir)), {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 200,
+    })
+    removeProject(id)
+    logs.delete(id)
+    return { ok: true }
   }),
 )
 

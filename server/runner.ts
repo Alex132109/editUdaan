@@ -673,6 +673,10 @@ export async function stopProject(project: Project): Promise<void> {
   pushLog(project.id, '■ Stopped')
 }
 
+export function disposeRuntime(projectId: string) {
+  runtimes.delete(projectId)
+}
+
 export async function cleanupAll() {
   for (const projectId of runtimes.keys()) {
     const rt = runtimes.get(projectId)

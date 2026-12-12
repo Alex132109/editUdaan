@@ -55,6 +55,14 @@ export function addProject(project: Project) {
   saveProjects()
 }
 
+export function removeProject(id: string): boolean {
+  const index = projects.findIndex((project) => project.id === id)
+  if (index === -1) return false
+  projects.splice(index, 1)
+  saveProjects()
+  return true
+}
+
 export function saveSettings(partial: Partial<StoredSettings>) {
   Object.assign(settings, partial)
   writeJson(SETTINGS_FILE, settings)

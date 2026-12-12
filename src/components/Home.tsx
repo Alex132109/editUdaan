@@ -7,6 +7,7 @@ import {
   Play,
   Plus,
   Sparkles,
+  Trash2,
 } from 'lucide-react'
 import type { Project } from '../../shared/types'
 import { api } from '../api'
@@ -17,17 +18,26 @@ interface HomeProps {
   projects: Project[]
   dockerAvailable: boolean
   onOpenProject: (project: Project) => void
+  onDeleteProject: (project: Project) => Promise<void>
   onOpenSettings: () => void
   notify: (text: string, kind?: ToastKind) => void
 }
 
-export default function Home({ projects, dockerAvailable, onOpenProject, onOpenSettings, notify }: HomeProps) {
+export default function Home({
+  projects,
+  dockerAvailable,
+  onOpenProject,
+  onDeleteProject,
+  onOpenSettings,
+  notify,
+}: HomeProps) {
   const [mode, setMode] = useState<'github' | 'local'>('github')
   const [source, setSource] = useState('')
   const [branch, setBranch] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [demoBusy, setDemoBusy] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const sourceRef = useRef<HTMLInputElement>(null)
 
@@ -38,6 +48,22 @@ export default function Home({ projects, dockerAvailable, onOpenProject, onOpenS
     setError('')
     document.querySelector('.home')?.scrollTo({ top: 0, behavior: 'smooth' })
     window.setTimeout(() => sourceRef.current?.focus(), 350)
+  }
+
+  async function handleDelete(project: Project) {
+    const confirmed = window.confirm(
+      `Delete "${project.name}"?\n\nThe cloned folder in ./workspaces is removed from disk. This cannot be undone.`,
+    )
+    if (!confirmed) return
+    setDeletingId(project.id)
+    try {
+      await onDeleteProject(project)
+      notify(`Deleted ${project.name}`, 'info')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete the project.', 'error')
+    } finally {
+      setDeletingId(null)
+    }
   }
 
   async function handleImport(event: React.FormEvent) {
@@ -233,25 +259,36 @@ export default function Home({ projects, dockerAvailable, onOpenProject, onOpenS
           </div>
           <div className="project-grid">
             {projects.map((project) => (
-              <button className="project-card" key={project.id} onClick={() => onOpenProject(project)}>
-                <div className="project-card-top">
-                  <span className="project-avatar">{project.name.slice(0, 2).toUpperCase()}</span>
-                  <span className={`status-pill status-${project.run.status}`}>
-                    <span className="status-dot" />
-                    {statusLabel(project.run.status)}
+              <div className="project-card-wrap" key={project.id}>
+                <button className="project-card" onClick={() => onOpenProject(project)}>
+                  <div className="project-card-top">
+                    <span className="project-avatar">{project.name.slice(0, 2).toUpperCase()}</span>
+                    <span className={`status-pill status-${project.run.status}`}>
+                      <span className="status-dot" />
+                      {statusLabel(project.run.status)}
+                    </span>
+                  </div>
+                  <h3>{project.name}</h3>
+                  <p className="project-source">{shortSource(project.source)}</p>
+                  <div className="project-meta">
+                    <span className="badge">{project.stack.framework}</span>
+                    {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
+                    <span className="project-time">{relativeTime(project.createdAt)}</span>
+                  </div>
+                  <span className="project-open">
+                    Open workspace <ArrowRight size={14} />
                   </span>
-                </div>
-                <h3>{project.name}</h3>
-                <p className="project-source">{shortSource(project.source)}</p>
-                <div className="project-meta">
-                  <span className="badge">{project.stack.framework}</span>
-                  {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
-                  <span className="project-time">{relativeTime(project.createdAt)}</span>
-                </div>
-                <span className="project-open">
-                  Open workspace <ArrowRight size={14} />
-                </span>
-              </button>
+                </button>
+                <button
+                  className="project-delete"
+                  title={`Delete ${project.name}`}
+                  aria-label={`Delete ${project.name}`}
+                  disabled={deletingId === project.id}
+                  onClick={() => void handleDelete(project)}
+                >
+                  {deletingId === project.id ? <Spinner size={12} /> : <Trash2 size={13} />}
+                </button>
+              </div>
             ))}
             <button className="project-card project-card-new" onClick={startNewWorkspace}>
               <Plus size={20} />
