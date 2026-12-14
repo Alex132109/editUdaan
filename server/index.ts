@@ -3,11 +3,11 @@ import path from 'node:path'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
-import { BRIDGE_PORT, PREVIEW_PORT, ROOT, isPortFree } from './util.js'
+import { BRIDGE_PORT, PREVIEW_PORT, ROOT, findFreePort, isPortFree } from './util.js'
 import { addClient, logs, removeClient } from './bus.js'
 import { listProjects, removeProject, saveSettings, settings } from './store.js'
 import { detectDocker, importDemo, importProject } from './projects.js'
-import { cleanupAll, disposeRuntime, startProject, stopProject } from './runner.js'
+import { cleanupAll, disposeRuntime, prebuildDocker, startProject, stopProject } from './runner.js'
 import { startPreviewProxy } from './preview.js'
 import { listProjectFiles, languageFor, locateSource, readTextFile } from './locate.js'
 import { checkpointIfDirty, commitAll, hasChanges, listCommits, showCommit, undoLastEdit } from './gitops.js'
@@ -67,6 +67,13 @@ app.get('/api/system', async () => ({
   dockerAvailable: await detectDocker(),
 }))
 
+app.get('/api/ports/free', async (req) => {
+  const query = (req.query ?? {}) as Record<string, unknown>
+  const raw = Number(query.preferred)
+  const preferred = Number.isInteger(raw) && raw >= 1024 && raw <= 65535 ? raw : 3000
+  return { port: await findFreePort(preferred) }
+})
+
 app.get('/api/settings', () => publicSettings())
 
 app.put(
@@ -112,6 +119,12 @@ app.post(
     const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined
     const project = await importProject({ source, branch, name })
+    if (project.stack.hasCompose) {
+      // Warm the Docker image in the background so the first Run is fast.
+      void detectDocker().then((available) => {
+        if (available) void prebuildDocker(project)
+      })
+    }
     return { project }
   }),
 )

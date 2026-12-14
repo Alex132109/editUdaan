@@ -279,7 +279,11 @@ export default function Home({
         branch: branch.trim() || undefined,
         name: name.trim() || undefined,
       })
-      notify(`Imported ${project.name}`)
+      notify(
+        dockerAvailable && project.stack.hasCompose
+          ? `Imported ${project.name} · pre-building Docker image in the background`
+          : `Imported ${project.name}`,
+      )
       onOpenProject(project)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed.')

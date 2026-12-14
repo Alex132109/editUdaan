@@ -81,6 +81,24 @@ const PALETTE: Array<{ kind: ElementKind; label: string; icon: React.ReactNode }
   { kind: 'divider', label: 'Divider', icon: <Minus size={14} /> },
 ]
 
+type PanelSide = 'sidebar' | 'inspector'
+
+const PANEL_DEFAULTS: Record<PanelSide, number> = { sidebar: 252, inspector: 380 }
+const PANEL_MIN: Record<PanelSide, number> = { sidebar: 190, inspector: 300 }
+const PANEL_MAX: Record<PanelSide, number> = { sidebar: 480, inspector: 640 }
+const PANEL_STAGE_MIN = 420
+
+function clampPanelWidth(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function storedPanelWidth(side: PanelSide) {
+  const stored = Number(window.localStorage.getItem(`livegrid.panel.${side}`))
+  return Number.isFinite(stored) && stored >= PANEL_MIN[side] && stored <= PANEL_MAX[side]
+    ? stored
+    : PANEL_DEFAULTS[side]
+}
+
 export default function Editor({
   project,
   settings,
@@ -122,10 +140,16 @@ export default function Editor({
   const [portPrompt, setPortPrompt] = useState<{ docker: boolean } | null>(null)
   const [portValue, setPortValue] = useState('3000')
   const [portError, setPortError] = useState('')
+  const [portFinding, setPortFinding] = useState(false)
+  const [sidebarWidth, setSidebarWidth] = useState(() => storedPanelWidth('sidebar'))
+  const [inspectorWidth, setInspectorWidth] = useState(() => storedPanelWidth('inspector'))
+  const [resizingPanel, setResizingPanel] = useState<PanelSide | null>(null)
 
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
   const consoleRef = useRef<HTMLDivElement>(null)
+  const portTouchedRef = useRef(false)
+  const portSuggestId = useRef(0)
   const prevStatusRef = useRef<string>(project.run.status)
   const reloadTimer = useRef<number | null>(null)
 
@@ -148,6 +172,73 @@ export default function Editor({
       }
       if (clearSelection) setSelection(null)
     }, 500)
+  }
+
+  function panelBounds(side: PanelSide) {
+    const other = side === 'sidebar' ? inspectorWidth : sidebarWidth
+    const max = Math.min(
+      PANEL_MAX[side],
+      Math.max(PANEL_MIN[side], window.innerWidth - other - PANEL_STAGE_MIN),
+    )
+    return { min: PANEL_MIN[side], max }
+  }
+
+  function applyPanelWidth(side: PanelSide, width: number) {
+    if (side === 'sidebar') setSidebarWidth(width)
+    else setInspectorWidth(width)
+  }
+
+  function beginPanelResize(side: PanelSide, event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = side === 'sidebar' ? sidebarWidth : inspectorWidth
+    const bounds = panelBounds(side)
+    let latest = startWidth
+    setResizingPanel(side)
+    document.body.classList.add('panel-resizing')
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = side === 'sidebar' ? moveEvent.clientX - startX : startX - moveEvent.clientX
+      latest = clampPanelWidth(startWidth + delta, bounds.min, bounds.max)
+      applyPanelWidth(side, latest)
+    }
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      document.body.classList.remove('panel-resizing')
+      setResizingPanel(null)
+      window.localStorage.setItem(`livegrid.panel.${side}`, String(Math.round(latest)))
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }
+
+  function resetPanelWidth(side: PanelSide) {
+    applyPanelWidth(side, PANEL_DEFAULTS[side])
+    window.localStorage.removeItem(`livegrid.panel.${side}`)
+  }
+
+  function nudgePanelWidth(side: PanelSide, delta: number) {
+    const current = side === 'sidebar' ? sidebarWidth : inspectorWidth
+    const bounds = panelBounds(side)
+    const next = clampPanelWidth(current + delta, bounds.min, bounds.max)
+    applyPanelWidth(side, next)
+    window.localStorage.setItem(`livegrid.panel.${side}`, String(Math.round(next)))
+  }
+
+  function panelKeyDown(side: PanelSide, event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      nudgePanelWidth(side, -16)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      nudgePanelWidth(side, 16)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      resetPanelWidth(side)
+    }
   }
 
   function sendConfig() {
@@ -361,7 +452,38 @@ export default function Editor({
       (Number.isInteger(remembered) && remembered >= 1024 && remembered <= 65535 ? remembered : 3000)
     setPortValue(String(fallback))
     setPortError('')
+    portTouchedRef.current = false
     setPortPrompt({ docker })
+    const requestId = ++portSuggestId.current
+    void api
+      .freePort(fallback)
+      .then(({ port }) => {
+        if (requestId === portSuggestId.current && !portTouchedRef.current) {
+          setPortValue(String(port))
+        }
+      })
+      .catch(() => {
+        // Keep the fallback — the server re-checks the port when the project starts.
+      })
+  }
+
+  async function suggestFreePort() {
+    const current = Number(portValue.trim())
+    const preferred = Number.isInteger(current) && current >= 1024 && current <= 65535 ? current : 3000
+    setPortFinding(true)
+    setPortError('')
+    const requestId = ++portSuggestId.current
+    try {
+      const { port } = await api.freePort(preferred)
+      if (requestId === portSuggestId.current) {
+        setPortValue(String(port))
+        portTouchedRef.current = true
+      }
+    } catch {
+      setPortError('Could not find a free port. Try again.')
+    } finally {
+      setPortFinding(false)
+    }
   }
 
   async function launchOnPort(event: React.FormEvent) {
@@ -610,15 +732,50 @@ export default function Editor({
   useEffect(() => {
     return () => {
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current)
+      document.body.classList.remove('panel-resizing')
     }
   }, [])
+
+  useEffect(() => {
+    function onWindowResize() {
+      // The sidebar and inspector are hidden by the responsive layout below 1060px/820px.
+      if (window.innerWidth > 1060) {
+        setSidebarWidth((width) => {
+          const max = Math.min(
+            PANEL_MAX.sidebar,
+            Math.max(PANEL_MIN.sidebar, window.innerWidth - inspectorWidth - PANEL_STAGE_MIN),
+          )
+          return clampPanelWidth(width, PANEL_MIN.sidebar, max)
+        })
+      }
+      if (window.innerWidth > 820) {
+        setInspectorWidth((width) => {
+          const max = Math.min(
+            PANEL_MAX.inspector,
+            Math.max(PANEL_MIN.inspector, window.innerWidth - sidebarWidth - PANEL_STAGE_MIN),
+          )
+          return clampPanelWidth(width, PANEL_MIN.inspector, max)
+        })
+      }
+    }
+    window.addEventListener('resize', onWindowResize)
+    return () => window.removeEventListener('resize', onWindowResize)
+  }, [sidebarWidth, inspectorWidth])
 
   const previewSrc = `${PREVIEW_ORIGIN}/p/${project.id}/?lg=${previewNonce}`
   const previewDisplay = `${PREVIEW_ORIGIN.replace('http://', '')}/p/${project.id.slice(0, 8)}/`
   const initials = project.name.slice(0, 2).toUpperCase()
 
   return (
-    <div className="editor">
+    <div
+      className="editor"
+      style={
+        {
+          '--sidebar-w': `${sidebarWidth}px`,
+          '--inspector-w': `${inspectorWidth}px`,
+        } as React.CSSProperties
+      }
+    >
       <aside className="sidebar">
         <div className="side-head">
           <span className="proj-mark">{initials}</span>
@@ -654,6 +811,21 @@ export default function Editor({
             <Settings size={13} />
           </button>
         </div>
+
+        <div
+          className={cn('panel-resize', resizingPanel === 'sidebar' && 'dragging')}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the file panel"
+          aria-valuenow={sidebarWidth}
+          aria-valuemin={PANEL_MIN.sidebar}
+          aria-valuemax={PANEL_MAX.sidebar}
+          title="Drag to resize · double-click to reset"
+          tabIndex={0}
+          onPointerDown={(event) => beginPanelResize('sidebar', event)}
+          onDoubleClick={() => resetPanelWidth('sidebar')}
+          onKeyDown={(event) => panelKeyDown('sidebar', event)}
+        />
       </aside>
 
       <section className="stage">
@@ -840,6 +1012,20 @@ export default function Editor({
       </section>
 
       <aside className="inspector">
+        <div
+          className={cn('panel-resize left', resizingPanel === 'inspector' && 'dragging')}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the inspector panel"
+          aria-valuenow={inspectorWidth}
+          aria-valuemin={PANEL_MIN.inspector}
+          aria-valuemax={PANEL_MAX.inspector}
+          title="Drag to resize · double-click to reset"
+          tabIndex={0}
+          onPointerDown={(event) => beginPanelResize('inspector', event)}
+          onDoubleClick={() => resetPanelWidth('inspector')}
+          onKeyDown={(event) => panelKeyDown('inspector', event)}
+        />
         <div className="inspector-tabs">
           <button className={cn('inspector-tab', tab === 'ai' && 'active')} onClick={() => setTab('ai')}>
             <Sparkles size={14} /> AI
@@ -1218,27 +1404,40 @@ export default function Editor({
 
             <div className="modal-body">
               <p className="port-note">
-                {project.name} will run at this exact port on your machine. If the port is taken, LiveGrid
-                asks you to pick another one instead of choosing a random port.
+                {project.name} will run at this port. LiveGrid checked your machine and pre-filled one
+                that is free right now — change it if you prefer, or grab the next free one.
               </p>
-              <label className="field">
+              <div className="field">
                 <span className="field-label">
                   Port <em>1024–65535</em>
                 </span>
-                <input
-                  className="input"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={portValue}
-                  onChange={(event) => {
-                    setPortValue(event.target.value.replace(/\D/g, '').slice(0, 5))
-                    setPortError('')
-                  }}
-                  autoFocus
-                  spellCheck={false}
-                />
-              </label>
+                <div className="port-row">
+                  <input
+                    className="input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={portValue}
+                    onChange={(event) => {
+                      portTouchedRef.current = true
+                      setPortValue(event.target.value.replace(/\D/g, '').slice(0, 5))
+                      setPortError('')
+                    }}
+                    autoFocus
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={suggestFreePort}
+                    disabled={portFinding || Boolean(busyAction)}
+                    title="Find the next available port"
+                  >
+                    {portFinding ? <Spinner size={13} /> : <RefreshCw size={13} />}
+                    {portFinding ? 'Checking…' : 'Free port'}
+                  </button>
+                </div>
+              </div>
               <div className="port-preview">
                 http://127.0.0.1:{portValue.trim() || '—'}
               </div>

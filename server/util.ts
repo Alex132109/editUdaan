@@ -85,6 +85,16 @@ export async function getFreePort(preferred?: number): Promise<number> {
   })
 }
 
+export async function findFreePort(preferred = 3000, attempts = 50): Promise<number> {
+  const start = Math.min(Math.max(preferred, 1024), 65535)
+  for (let i = 0; i < attempts; i++) {
+    const port = start + i
+    if (port > 65535) break
+    if (await isPortFree(port)) return port
+  }
+  return getFreePort()
+}
+
 export async function urlResponds(url: string, timeoutMs = 1500): Promise<boolean> {
   try {
     const response = await fetch(url, {

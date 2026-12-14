@@ -17,6 +17,7 @@ const PRESETS = [
   { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
   { name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   { name: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.1' },
+  { name: 'OpenCode', baseUrl: 'https://opencode.ai/inference/openai/v1', model: 'deepseek-v4.1-flash' },
 ]
 
 export default function SettingsModal({ open, settings, onClose, onSaved, notify }: SettingsModalProps) {

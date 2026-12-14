@@ -27,6 +27,7 @@ interface Runtime {
 }
 
 const runtimes = new Map<string, Runtime>()
+const prebuilds = new Map<string, Promise<void>>()
 
 export function getTarget(projectId: string): string | null {
   return runtimes.get(projectId)?.target ?? null
@@ -564,6 +565,43 @@ async function waitForReady(project: Project, rt: Runtime) {
   }
 }
 
+/**
+ * Build the Compose images right after a project is imported, so the first Run starts quickly.
+ * Docker's layer cache is reused when compose up runs later.
+ */
+export function prebuildDocker(project: Project): Promise<void> {
+  if (!project.stack.hasCompose || !isDockerAvailable()) return Promise.resolve()
+  const existing = prebuilds.get(project.id)
+  if (existing) return existing
+
+  const task = (async () => {
+    pushLog(project.id, '▸ Pre-building Docker images so the first run starts faster…')
+    const started = Date.now()
+    try {
+      const { stdout, stderr } = await execFileSafe('docker', ['compose', 'build'], {
+        cwd: project.dir,
+        timeout: 1_800_000,
+        maxBuffer: 32 * 1024 * 1024,
+      })
+      for (const line of (stdout + stderr).split('\n')) if (line.trim()) pushLog(project.id, line)
+      const seconds = Math.max(1, Math.round((Date.now() - started) / 1000))
+      pushLog(project.id, `✓ Docker image ready in ${seconds}s — Run will start quickly`)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      pushLog(project.id, `Docker prebuild warning: ${detail}`)
+    } finally {
+      prebuilds.delete(project.id)
+    }
+  })()
+  prebuilds.set(project.id, task)
+  return task
+}
+
+/** Wait for an in-flight prebuild so we never run two Docker builds at once. */
+export function awaitPrebuild(projectId: string): Promise<void> {
+  return prebuilds.get(projectId) ?? Promise.resolve()
+}
+
 async function resolveComposePort(projectDir: string): Promise<number | null> {
   const candidates = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml']
   for (const name of candidates) {
@@ -581,6 +619,7 @@ async function resolveComposePort(projectDir: string): Promise<number | null> {
 
 async function startDocker(project: Project, rt: Runtime, preferredPort?: number): Promise<void> {
   try {
+    await awaitPrebuild(project.id)
     updateRun(project, { status: 'installing', mode: 'docker' })
     pushLog(project.id, '▸ Running docker compose up -d --build …')
     const { stdout, stderr } = await execFileSafe(

@@ -1278,8 +1278,55 @@ pre {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 252px minmax(0, 1fr) 380px;
+  grid-template-columns: var(--sidebar-w, 252px) minmax(0, 1fr) var(--inspector-w, 380px);
   overflow: hidden;
+}
+
+/* Draggable panel splitters */
+
+.sidebar,
+.inspector {
+  position: relative;
+}
+.panel-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  z-index: 40;
+  cursor: col-resize;
+  touch-action: none;
+}
+.panel-resize.left {
+  right: auto;
+  left: -4px;
+}
+.panel-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.panel-resize:hover::after,
+.panel-resize:focus-visible::after,
+.panel-resize.dragging::after {
+  background: var(--lime-line);
+}
+.panel-resize:focus-visible {
+  outline: none;
+}
+body.panel-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.panel-resizing iframe {
+  pointer-events: none;
 }
 
 /* Sidebar */
@@ -2930,6 +2977,15 @@ pre {
 
 .port-modal {
   width: min(440px, 100%);
+}
+.port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.port-row .input {
+  flex: 1;
+  min-width: 0;
 }
 .port-note {
   margin: 0;

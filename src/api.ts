@@ -63,6 +63,11 @@ export const api = {
   stop: (id: string) =>
     request<{ project: Project }>(`/api/projects/${id}/stop`, { method: 'POST' }),
 
+  freePort: (preferred?: number) =>
+    request<{ port: number }>(
+      `/api/ports/free${preferred ? `?preferred=${preferred}` : ''}`,
+    ),
+
   logs: (id: string) =>
     request<{ logs: string[] }>(`/api/projects/${id}/logs`),
 
