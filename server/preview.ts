@@ -23,9 +23,22 @@ function parseCookies(header: string | undefined): Record<string, string> {
   for (const part of header.split(';')) {
     const idx = part.indexOf('=')
     if (idx === -1) continue
-    result[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim())
+    const raw = part.slice(idx + 1).trim()
+    try {
+      result[part.slice(0, idx).trim()] = decodeURIComponent(raw)
+    } catch {
+      result[part.slice(0, idx).trim()] = raw
+    }
   }
   return result
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }
 
 function readBody(stream: http.IncomingMessage): Promise<Buffer> {
@@ -71,7 +84,7 @@ function stripSecurityHeaders(headers: http.OutgoingHttpHeaders) {
 }
 
 function errorPage(title: string, detail: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
   <style>
     body{margin:0;height:100vh;display:grid;place-items:center;background:#0a0c09;color:#e8f0e0;
       font:14px/1.6 ui-sans-serif,system-ui,sans-serif}
@@ -79,7 +92,7 @@ function errorPage(title: string, detail: string): string {
     h1{margin:0 0 8px;font-size:20px;color:#c6ff5e}
     code{background:#1b2116;border:1px solid #2c3524;padding:2px 6px;border-radius:6px;color:#d9ffa2}
     p{color:#a8b59c}
-  </style></head><body><div class="card"><h1>${title}</h1><p>${detail}</p>
+  </style></head><body><div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p>
   <p>Open the preview from the LiveGrid editor.</p></div></body></html>`
 }
 
@@ -153,8 +166,26 @@ const server = http.createServer(async (req, res) => {
 
   proxy.web(req, res, { target }, (error) => {
     if (!res.headersSent) {
+      const live = listProjects().find((item) => item.id === projectId)
+      // The project was stopped or deleted while this request was on its way:
+      // show the normal "not running" page instead of a scary proxy error.
+      if (!live || live.run.status !== 'running' || !getTarget(projectId)) {
+        res.writeHead(503, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+        res.end(
+          errorPage(
+            `${live?.name ?? project.name} is not running`,
+            'Start the project from the toolbar, then this preview will load automatically.',
+          ),
+        )
+        return
+      }
       res.writeHead(502, { 'content-type': 'text/html' })
-      res.end(errorPage('Preview connection failed', `${error.message}`))
+      res.end(
+        errorPage(
+          'Preview connection failed',
+          `Could not reach ${project.name}'s server (${error.message}). It may still be starting, or it stopped — try Run again.`,
+        ),
+      )
     } else {
       res.end()
     }
@@ -183,7 +214,18 @@ proxy.on('proxyRes', async (proxyRes, req, res) => {
   const isHtml = contentType.includes('text/html')
 
   if (isHtml) {
-    const raw = await readBody(proxyRes)
+    let raw: Buffer
+    try {
+      raw = await readBody(proxyRes)
+    } catch {
+      if (!response.headersSent) {
+        response.writeHead(502, { 'content-type': 'text/html' })
+        response.end(errorPage('Preview connection failed', 'The project server closed the connection.'))
+      } else {
+        response.end()
+      }
+      return
+    }
     const decoded = decodeBody(raw, headers['content-encoding'] as string | undefined)
     let html = decoded.toString('utf8')
     if (projectId) {
@@ -219,6 +261,12 @@ proxy.on('proxyRes', async (proxyRes, req, res) => {
   }
 
   response.writeHead(proxyRes.statusCode ?? 200, headers)
+  // If the browser aborts (reload, iframe unmount), destroy the upstream
+  // response too so no half-consumed request keeps the project server busy.
+  response.on('close', () => {
+    if (!response.writableEnded) proxyRes.destroy()
+  })
+  proxyRes.on('error', () => response.destroy())
   proxyRes.pipe(response)
 })
 

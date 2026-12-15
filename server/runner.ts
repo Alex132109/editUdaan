@@ -53,7 +53,7 @@ function runtime(project: Project): Runtime {
   return rt
 }
 
-function killTree(child: ChildProcess) {
+function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
   if (!child.pid) return
   if (process.platform === 'win32') {
     try {
@@ -63,9 +63,9 @@ function killTree(child: ChildProcess) {
     }
   } else {
     try {
-      process.kill(-child.pid, 'SIGTERM')
+      process.kill(-child.pid, signal)
     } catch {
-      child.kill('SIGTERM')
+      child.kill(signal)
     }
   }
 }
@@ -1205,28 +1205,13 @@ async function startDocker(project: Project, rt: Runtime, preferredPort?: number
 export async function stopProject(project: Project): Promise<void> {
   const rt = runtimes.get(project.id)
   if (!rt) {
-    updateRun(project, { status: 'stopped', mode: null, port: null, url: null, error: null })
+    updateRun(project, { status: 'stopped', mode: null, port: null, url: null, error: null, startedAt: null })
     return
   }
   rt.stopping = true
-  pushLog(project.id, '▸ Stopping project…')
-  if (rt.child) {
-    killTree(rt.child)
-    rt.child = null
-  }
-  if (rt.staticServer) {
-    await new Promise<void>((resolve) => rt.staticServer?.close(() => resolve()))
-    rt.staticServer = null
-  }
-  if (rt.docker) {
-    try {
-      await execFileSafe('docker', ['compose', 'down'], { cwd: project.dir, timeout: 120_000 })
-      pushLog(project.id, '✓ Docker compose stopped')
-    } catch (error) {
-      pushLog(project.id, `Docker stop warning: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    rt.docker = false
-  }
+  // Drop the preview target and run status first: the editor unmounts the
+  // iframe immediately, and any request still in flight gets the friendly
+  // "not running" page instead of ECONNREFUSED from a closed port.
   rt.target = null
   rt.chosenPort = null
   updateRun(project, {
@@ -1237,6 +1222,43 @@ export async function stopProject(project: Project): Promise<void> {
     error: null,
     startedAt: null,
   })
+  pushLog(project.id, '▸ Stopping project…')
+  if (rt.child) {
+    const child = rt.child
+    rt.child = null
+    killTree(child)
+    // Escalate if the dev server ignores SIGTERM, so the port is really freed.
+    const escalate = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) killTree(child, 'SIGKILL')
+    }, 2000)
+    escalate.unref?.()
+    child.once('close', () => clearTimeout(escalate))
+  }
+  if (rt.staticServer) {
+    const staticServer = rt.staticServer
+    rt.staticServer = null
+    // close() waits for every open connection. Preview keep-alive or aborted
+    // in-flight requests can keep it waiting forever (the old Stop hang), so
+    // destroy them and never block the Stop request for more than a moment.
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1500)
+      timer.unref?.()
+      staticServer.close(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+      staticServer.closeAllConnections?.()
+    })
+  }
+  if (rt.docker) {
+    rt.docker = false
+    try {
+      await execFileSafe('docker', ['compose', 'down'], { cwd: project.dir, timeout: 120_000 })
+      pushLog(project.id, '✓ Docker compose stopped')
+    } catch (error) {
+      pushLog(project.id, `Docker stop warning: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   pushLog(project.id, '■ Stopped')
 }
 

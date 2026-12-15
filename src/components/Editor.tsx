@@ -596,27 +596,52 @@ export default function Editor({
       .catch(() => {})
 
     const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const socket = new WebSocket(`${protocol}://${window.location.host}/ws`)
-    socket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data)
-        if (data.type === 'log' && data.projectId === project.id) {
-          setLogs((current) => [...current.slice(-599), data.line])
+    let socket: WebSocket | null = null
+    let retry: number | null = null
+    const connect = () => {
+      if (!alive) return
+      const ws = new WebSocket(`${protocol}://${window.location.host}/ws`)
+      socket = ws
+      ws.onmessage = (event) => {
+        if (!alive) return
+        try {
+          const data = JSON.parse(event.data)
+          if (data.type === 'log' && data.projectId === project.id) {
+            setLogs((current) => [...current.slice(-599), data.line])
+          }
+          if (data.type === 'preview-ready' && data.projectId === project.id) {
+            setPreviewNonce((value) => value + 1)
+            void api.project(project.id).then(({ project: updated }) => onProjectUpdate(updated)).catch(() => {})
+          }
+          if (data.type === 'project' && data.project?.id === project.id) {
+            onProjectUpdate(data.project)
+          }
+        } catch {
+          // ignore malformed events
         }
-        if (data.type === 'preview-ready' && data.projectId === project.id) {
-          setPreviewNonce((value) => value + 1)
-          void api.project(project.id).then(({ project: updated }) => onProjectUpdate(updated)).catch(() => {})
-        }
-        if (data.type === 'project' && data.project?.id === project.id) {
-          onProjectUpdate(data.project)
-        }
-      } catch {
-        // ignore malformed events
+      }
+      ws.onclose = () => {
+        // The bridge restarts on every server edit (tsx watch); reconnect so the
+        // editor keeps receiving logs and project updates without a page reload.
+        if (!alive) return
+        retry = window.setTimeout(connect, 1500)
       }
     }
+    connect()
     return () => {
       alive = false
-      socket.close()
+      if (retry) window.clearTimeout(retry)
+      const ws = socket
+      if (!ws) return
+      ws.onmessage = null
+      ws.onclose = null
+      if (ws.readyState === WebSocket.CONNECTING) {
+        // Closing a CONNECTING socket logs a console warning (React StrictMode
+        // mounts effects twice in dev). Close as soon as the handshake finishes.
+        ws.onopen = () => ws.close()
+      } else {
+        ws.close()
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
