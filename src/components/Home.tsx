@@ -1,30 +1,56 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowRight,
+  CheckCircle2,
   FolderOpen,
   Github,
+  Globe,
   LayoutGrid,
   Play,
   Plus,
   Sparkles,
+  Square,
   Trash2,
+  TriangleAlert,
 } from 'lucide-react'
 import type { Project } from '../../shared/types'
 import { api } from '../api'
-import { relativeTime, shortSource, statusLabel } from '../lib/utils'
+import { isRunLive, relativeTime, shortSource, statusLabel } from '../lib/utils'
 import { Spinner, type ToastKind } from './Toasts'
 
 interface HomeProps {
   projects: Project[]
   dockerAvailable: boolean
   onOpenProject: (project: Project) => void
+  onProjectAdded: (project: Project) => void
   onDeleteProject: (project: Project) => Promise<void>
+  onStopAll: () => Promise<void>
   onOpenSettings: () => void
+  onSetupProject: (project: Project) => void
   notify: (text: string, kind?: ToastKind) => void
 }
 
 const HOLD_MS = 4000
 const RING_CIRCUMFERENCE = 2 * Math.PI * 20
+
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(ms) ? ms / 1000 : 0))
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return minutes > 0 ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`
+}
+
+/** Re-render once a second so the elapsed clock on a setting-up card ticks. */
+function useSetupElapsed(startedAt: string | null | undefined, running: boolean): string {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!running || !startedAt) return
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [running, startedAt])
+  if (!startedAt) return ''
+  return formatElapsed(Date.now() - new Date(startedAt).getTime())
+}
 
 interface Spark {
   id: number
@@ -54,6 +80,16 @@ function ProjectCard({ project, deleting, onOpen, onDelete }: ProjectCardProps) 
   const completedRef = useRef(false)
   const attemptedDeleteRef = useRef(false)
   const sparkIdRef = useRef(0)
+  const setup = project.setup ?? null
+  const setupActive = setup?.phase === 'cloning' || setup?.phase === 'installing'
+  const setupReady = setup?.phase === 'ready'
+  const setupFailed = setup?.phase === 'error'
+  const needsSetup = Boolean(project.stack.needsSetup && !project.runConfig)
+  const elapsed = useSetupElapsed(setup?.startedAt, Boolean(setupActive))
+  const setupDuration =
+    setup?.finishedAt && setup.startedAt
+      ? formatElapsed(new Date(setup.finishedAt).getTime() - new Date(setup.startedAt).getTime())
+      : ''
 
   function stopAnimation() {
     if (rafRef.current !== null) {
@@ -140,7 +176,7 @@ function ProjectCard({ project, deleting, onOpen, onDelete }: ProjectCardProps) 
       suppressClickRef.current = false
       return
     }
-    if (completedRef.current || shattering) return
+    if (completedRef.current || shattering || setupActive) return
     onOpen()
   }
 
@@ -159,8 +195,14 @@ function ProjectCard({ project, deleting, onOpen, onDelete }: ProjectCardProps) 
       style={{ '--hold': glowIntensity } as CSSProperties}
     >
       <button
-        className="project-card"
-        title={`Open ${project.name} — hold for 4 seconds to delete`}
+        className={`project-card${setupActive ? ' setup-active' : ''}${setupFailed ? ' setup-failed' : ''}`}
+        title={
+          setupActive
+            ? `${project.name} — setting up (${setup?.phase === 'cloning' ? 'downloading' : 'installing'})`
+            : setupFailed
+              ? `${project.name} — setup failed. Open to inspect, or hold for 4 seconds to delete`
+              : `Open ${project.name} — hold for 4 seconds to delete`
+        }
         onClick={handleClick}
         onPointerDown={beginHold}
         onPointerUp={endHold}
@@ -170,20 +212,115 @@ function ProjectCard({ project, deleting, onOpen, onDelete }: ProjectCardProps) 
       >
         <div className="project-card-top">
           <span className="project-avatar">{project.name.slice(0, 2).toUpperCase()}</span>
-          <span className={`status-pill status-${project.run.status}`}>
+          <span
+            className={`status-pill ${
+              setupActive
+                ? setup?.phase === 'cloning'
+                  ? 'status-cloning'
+                  : 'status-installing'
+                : setupFailed
+                  ? 'status-error'
+                  : `status-${project.run.status}`
+            }`}
+          >
             <span className="status-dot" />
-            {statusLabel(project.run.status)}
+            {setupActive
+              ? setup?.phase === 'cloning'
+                ? 'Downloading'
+                : 'Installing'
+              : setupFailed
+                ? 'Setup failed'
+                : statusLabel(project.run.status)}
           </span>
         </div>
         <h3>{project.name}</h3>
         <p className="project-source">{shortSource(project.source)}</p>
         <div className="project-meta">
-          <span className="badge">{project.stack.framework}</span>
+          <span className="badge">
+            {project.stack.framework === 'Unknown' && setupActive ? 'Inspecting…' : project.stack.framework}
+          </span>
           {project.stack.packageManager && <span className="badge">{project.stack.packageManager}</span>}
+          {project.snapshot && (
+            <span
+              className="badge badge-snapshot"
+              title="One-page HTML snapshot — scripts removed, changes stay local"
+            >
+              Snapshot
+            </span>
+          )}
+          {needsSetup && (
+            <span className="badge badge-setup" title="LiveGrid needs to confirm the folder and start command">
+              <TriangleAlert size={10} /> Needs setup
+            </span>
+          )}
           <span className="project-time">{relativeTime(project.createdAt)}</span>
         </div>
+        {setupActive && setup && (
+          <div className="setup-panel">
+            <div className="setup-row">
+              <span>Repository</span>
+              <span className="setup-value">{Math.round(setup.repoPercent)}%</span>
+            </div>
+            <div className="setup-track">
+              <span className="setup-fill" style={{ width: `${setup.repoPercent}%` }} />
+            </div>
+            <div className="setup-row">
+              <span>Dependencies</span>
+              <span className="setup-value">
+                {setup.phase === 'cloning' ? 'waiting' : `${Math.round(setup.depsPercent)}%`}
+              </span>
+            </div>
+            <div className="setup-track">
+              <span
+                className={`setup-fill${setup.phase === 'cloning' ? ' pending' : ''}`}
+                style={{ width: setup.phase === 'cloning' ? 0 : `${setup.depsPercent}%` }}
+              />
+            </div>
+            <div className="setup-status">
+              <span className="setup-message">
+                <Spinner size={11} /> {setup.message}
+              </span>
+              <span className="setup-elapsed">{elapsed}</span>
+            </div>
+            {setup.detail && (
+              <div className="setup-detail" title={setup.detail}>
+                {setup.detail}
+              </div>
+            )}
+          </div>
+        )}
+        {setupReady && setup && (
+          <div className="setup-done" title="Repository downloaded and dependencies installed">
+            <CheckCircle2 size={12} />
+            <span>Ready{setupDuration ? ` · ${setupDuration}` : ''}</span>
+          </div>
+        )}
+        {setupFailed && setup && (
+          <div className="setup-error" title={setup.error ?? undefined}>
+            <TriangleAlert size={12} />
+            <span>{setup.error ?? 'Setup failed. Delete this workspace and import it again.'}</span>
+          </div>
+        )}
+        {needsSetup && !setupActive && (
+          <div className="setup-needed">
+            <TriangleAlert size={12} />
+            <span>Choose the project folder and start command before running.</span>
+          </div>
+        )}
         <span className="project-open">
-          Open workspace <ArrowRight size={14} />
+          {setupActive ? (
+            <>
+              Setting up… <Spinner size={12} />
+            </>
+          ) : needsSetup ? (
+            <>
+              Choose how to run <ArrowRight size={14} />
+            </>
+          ) : (
+            <>
+              Open workspace <ArrowRight size={14} />
+            </>
+          )}
         </span>
         <span className={`hold-overlay${overlayActive ? ' active' : ''}`} aria-hidden={!overlayActive}>
           <span className="hold-center">
@@ -230,19 +367,24 @@ export default function Home({
   projects,
   dockerAvailable,
   onOpenProject,
+  onProjectAdded,
   onDeleteProject,
+  onStopAll,
   onOpenSettings,
+  onSetupProject,
   notify,
 }: HomeProps) {
-  const [mode, setMode] = useState<'github' | 'local'>('github')
+  const [mode, setMode] = useState<'github' | 'local' | 'snapshot'>('github')
   const [source, setSource] = useState('')
   const [branch, setBranch] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [demoBusy, setDemoBusy] = useState(false)
+  const [stoppingRunning, setStoppingRunning] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const sourceRef = useRef<HTMLInputElement>(null)
+  const runningCount = projects.filter((project) => isRunLive(project.run.status)).length
 
   function startNewWorkspace() {
     setSource('')
@@ -265,26 +407,59 @@ export default function Home({
     }
   }
 
+  async function handleStopAll() {
+    setStoppingRunning(true)
+    try {
+      await onStopAll()
+    } finally {
+      setStoppingRunning(false)
+    }
+  }
+
   async function handleImport(event: React.FormEvent) {
     event.preventDefault()
     if (!source.trim()) {
-      setError('Paste a repository URL or a local folder path first.')
+      setError(
+        mode === 'snapshot'
+          ? 'Paste the full URL of the page you want to snapshot.'
+          : 'Paste a repository URL or a local folder path first.',
+      )
+      return
+    }
+    if (mode === 'snapshot' && !/^https?:\/\/\S+$/i.test(source.trim())) {
+      setError('The page URL must start with http:// or https://.')
       return
     }
     setBusy(true)
     setError('')
     try {
+      if (mode === 'snapshot') {
+        const { project } = await api.snapshot({
+          url: source.trim(),
+          name: name.trim() || undefined,
+        })
+        onProjectAdded(project)
+        notify(`Saved a snapshot of ${shortSource(project.source)}. Open it, then press Run.`, 'success')
+        setSource('')
+        setName('')
+        window.setTimeout(() => {
+          document.querySelector('.recent')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }, 250)
+        return
+      }
       const { project } = await api.importProject({
         source: source.trim(),
         branch: branch.trim() || undefined,
         name: name.trim() || undefined,
       })
-      notify(
-        dockerAvailable && project.stack.hasCompose
-          ? `Imported ${project.name} · pre-building Docker image in the background`
-          : `Imported ${project.name}`,
-      )
-      onOpenProject(project)
+      onProjectAdded(project)
+      notify(`Importing ${project.name} — downloading the repository…`, 'info')
+      setSource('')
+      setBranch('')
+      setName('')
+      window.setTimeout(() => {
+        document.querySelector('.recent')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 250)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed.')
     } finally {
@@ -319,12 +494,12 @@ export default function Home({
             <span className="hero-serif">like a canvas.</span>
           </h1>
           <p className="hero-sub">
-            Paste a GitHub repo. LiveGrid clones it, installs the dependencies, starts the dev
-            server, and opens the real site in an editable preview. Drag the layout, add buttons,
-            and let AI write the source changes — on your machine, in your repo.
+            Paste a GitHub repo, open a local folder, or snapshot a live page. LiveGrid runs the
+            real site — or saves the page as editable HTML — then opens it in a visual editor. Drag
+            the layout, add buttons, and let AI write the source changes on your machine.
           </p>
           <ul className="hero-points">
-            <li>Clones &amp; runs automatically</li>
+            <li>Clone, folder, or snapshot</li>
             <li>Drag, resize, edit text</li>
             <li>Real git commits, instant undo</li>
           </ul>
@@ -348,32 +523,61 @@ export default function Home({
               role="tab"
               aria-selected={mode === 'github'}
               className={`import-tab ${mode === 'github' ? 'active' : ''}`}
-              onClick={() => setMode('github')}
+              onClick={() => {
+                setMode('github')
+                setError('')
+              }}
               type="button"
+              title="Clone and run a GitHub repository"
             >
-              <Github size={14} /> GitHub repository
+              <Github size={14} /> GitHub
             </button>
             <button
               role="tab"
               aria-selected={mode === 'local'}
               className={`import-tab ${mode === 'local' ? 'active' : ''}`}
-              onClick={() => setMode('local')}
+              onClick={() => {
+                setMode('local')
+                setError('')
+              }}
               type="button"
+              title="Copy a project folder that is already on this PC"
             >
               <FolderOpen size={14} /> Local folder
+            </button>
+            <button
+              role="tab"
+              aria-selected={mode === 'snapshot'}
+              className={`import-tab ${mode === 'snapshot' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('snapshot')
+                setError('')
+              }}
+              type="button"
+              title="Save a live page as editable HTML — no clone, no install"
+            >
+              <Globe size={14} /> Snapshot
             </button>
           </div>
 
           <form className="import-form" onSubmit={handleImport}>
             <label className="field">
-              <span className="field-label">{mode === 'github' ? 'Repository URL' : 'Folder path'}</span>
+              <span className="field-label">
+                {mode === 'github' ? 'Repository URL' : mode === 'local' ? 'Folder path' : 'Page URL'}
+              </span>
               <input
                 className="input"
                 autoFocus
                 ref={sourceRef}
                 value={source}
                 onChange={(event) => setSource(event.target.value)}
-                placeholder={mode === 'github' ? 'https://github.com/user/project or user/project' : 'C:\\projects\\my-site'}
+                placeholder={
+                  mode === 'github'
+                    ? 'https://github.com/user/project or user/project'
+                    : mode === 'local'
+                      ? 'C:\\projects\\my-site'
+                      : 'https://example.com/page'
+                }
                 spellCheck={false}
               />
             </label>
@@ -392,12 +596,14 @@ export default function Home({
                 </label>
               )}
               <label className="field">
-                <span className="field-label">Workspace name <em>optional</em></span>
+                <span className="field-label">
+                  {mode === 'snapshot' ? 'Snapshot name' : 'Workspace name'} <em>optional</em>
+                </span>
                 <input
                   className="input"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  placeholder={mode === 'github' ? 'my-project' : 'my-site'}
+                  placeholder={mode === 'github' ? 'my-project' : mode === 'snapshot' ? 'my-page' : 'my-site'}
                   spellCheck={false}
                 />
               </label>
@@ -408,16 +614,30 @@ export default function Home({
             <button className="btn btn-lime import-submit" type="submit" disabled={busy}>
               {busy ? (
                 <>
-                  <Spinner /> Cloning &amp; inspecting…
+                  <Spinner /> {mode === 'snapshot' ? 'Saving page…' : 'Starting import…'}
+                </>
+              ) : mode === 'snapshot' ? (
+                <>
+                  Snapshot page <ArrowRight size={16} />
                 </>
               ) : (
                 <>
-                  Import &amp; open <ArrowRight size={16} />
+                  Import &amp; set up <ArrowRight size={16} />
                 </>
               )}
             </button>
             <p className="form-note">
-              Cloned into <code>./workspaces</code>. Git history is preserved; every edit can be reverted.
+              {mode === 'snapshot' ? (
+                <>
+                  Saves one page as <code>index.html</code> — no repo, no install. Scripts are
+                  removed for safety; styles and images still load from the original site.
+                </>
+              ) : (
+                <>
+                  Cloned into <code>./workspaces</code>. Watch the download and dependency install
+                  progress on the workspace card.
+                </>
+              )}
             </p>
           </form>
 
@@ -436,7 +656,7 @@ export default function Home({
 
       <section className="steps-strip" aria-label="How it works">
         {[
-          ['01', 'Import', 'A GitHub URL or local folder. LiveGrid clones it and sniffs the stack.'],
+          ['01', 'Import', 'A GitHub URL, local folder, or live page. Clone it, copy it, or snapshot a single page.'],
           ['02', 'Run', 'Dependencies install, the dev server starts, and the live page lands in your browser.'],
           ['03', 'Edit', 'Toggle the grid, drag elements, rewrite copy, or ask the AI agent for bigger changes.'],
           ['04', 'Ship', 'Every edit is written to real source files and committed to git. Undo is one click.'],
@@ -455,11 +675,32 @@ export default function Home({
             <div>
               <p className="kicker">Pick up where you left off</p>
               <h2>Recent workspaces</h2>
-              <p className="hold-hint">Hold a card for 4 seconds to delete it.</p>
+              <p className="hold-hint">
+                Hold a card for 4 seconds to delete it.
+                {runningCount > 0 && (
+                  <span className="hold-hint-run">
+                    {runningCount} {runningCount === 1 ? 'site is' : 'sites are'} still running in
+                    the background.
+                  </span>
+                )}
+              </p>
             </div>
-            <button className="btn btn-ghost btn-sm" onClick={onOpenSettings}>
-              Settings
-            </button>
+            <div className="recent-actions">
+              {runningCount > 0 && (
+                <button
+                  className="btn btn-ghost btn-sm stop-running"
+                  onClick={() => void handleStopAll()}
+                  disabled={stoppingRunning}
+                  title="Stop every running dev server and free CPU and RAM"
+                >
+                  {stoppingRunning ? <Spinner size={11} /> : <Square size={12} />}
+                  {stoppingRunning ? 'Stopping…' : `Stop ${runningCount} running`}
+                </button>
+              )}
+              <button className="btn btn-ghost btn-sm" onClick={onOpenSettings}>
+                Settings
+              </button>
+            </div>
           </div>
           <div className="project-grid">
             {projects.map((project) => (
@@ -467,7 +708,13 @@ export default function Home({
                 key={project.id}
                 project={project}
                 deleting={deletingId === project.id}
-                onOpen={() => onOpenProject(project)}
+                onOpen={() => {
+                  if (project.stack.needsSetup && !project.runConfig) {
+                    onSetupProject(project)
+                    return
+                  }
+                  onOpenProject(project)
+                }}
                 onDelete={() => handleDelete(project)}
               />
             ))}
@@ -492,3 +739,4 @@ export default function Home({
     </div>
   )
 }
+

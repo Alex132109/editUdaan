@@ -565,10 +565,13 @@
     el.style.outlineOffset = ''
     var newText = (el.textContent || '').trim()
     if (newText && newText !== editing.oldText.trim()) {
+      // Strip the preview proxy prefix so the server can find the page's source file.
+      var pagePath = location.pathname.replace(/^\/p\/[^/]+/, '') || '/'
       post('lg:text', {
         element: describe(el),
         oldText: editing.oldText.trim(),
         newText: newText,
+        pagePath: pagePath,
       })
     }
     applyChrome()
@@ -646,3 +649,4 @@
     ensureUi()
   }
 })()
+

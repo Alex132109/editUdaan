@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Boxes, LayoutGrid, Plus, Settings } from 'lucide-react'
 import type { Project, SettingsPublic } from '../shared/types'
 import { api } from './api'
 import Home from './components/Home'
 import Editor from './components/Editor'
 import SettingsModal from './components/SettingsModal'
+import SetupModal from './components/SetupModal'
+import RunningMenu from './components/RunningMenu'
 import { Spinner, ToastStack, useToasts } from './components/Toasts'
-import { shortSource, statusLabel } from './lib/utils'
+import { isRunLive, shortSource, statusLabel } from './lib/utils'
 
 const ACTIVE_KEY = 'livegrid.activeProject'
 
@@ -17,10 +19,16 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [setupProjectId, setSetupProjectId] = useState<string | null>(null)
   const [bootError, setBootError] = useState('')
   const { toasts, notify, dismiss } = useToasts()
+  const setupPhases = useRef(new Map<string, string>())
 
   const active = projects.find((project) => project.id === activeId) ?? null
+  const runningProjects = projects.filter((project) => isRunLive(project.run.status))
+  const hasActiveSetup = projects.some(
+    (project) => project.setup?.phase === 'cloning' || project.setup?.phase === 'installing',
+  )
 
   useEffect(() => {
     let alive = true
@@ -55,6 +63,7 @@ export default function App() {
   useEffect(() => {
     if (!loaded) return
     let alive = true
+    const interval = hasActiveSetup ? 900 : 3000
     const timer = window.setInterval(() => {
       api
         .projects()
@@ -62,12 +71,31 @@ export default function App() {
           if (alive) setProjects(data.projects)
         })
         .catch(() => {})
-    }, 3000)
+    }, interval)
     return () => {
       alive = false
       window.clearInterval(timer)
     }
-  }, [loaded])
+  }, [loaded, hasActiveSetup])
+
+  // Announce the moment a workspace finishes downloading and installing.
+  useEffect(() => {
+    for (const project of projects) {
+      const phase = project.setup?.phase
+      if (!phase) continue
+      const previous = setupPhases.current.get(project.id)
+      if (previous === 'cloning' || previous === 'installing') {
+        if (phase === 'ready') {
+          notify(`${project.name} is ready to open.`, 'success')
+        } else if (phase === 'needs-config') {
+          notify(`${project.name} needs one quick choice before it can run.`, 'info')
+        } else if (phase === 'error') {
+          notify(`${project.name}: ${project.setup?.error ?? 'setup failed'}`, 'error')
+        }
+      }
+      setupPhases.current.set(project.id, phase)
+    }
+  }, [projects, notify])
 
   useEffect(() => {
     if (!loaded) return
@@ -86,9 +114,59 @@ export default function App() {
     window.localStorage.setItem(ACTIVE_KEY, project.id)
   }, [])
 
+  const addProject = useCallback((project: Project) => {
+    setProjects((current) => [project, ...current.filter((item) => item.id !== project.id)])
+  }, [])
+
   const updateProject = useCallback((project: Project) => {
     setProjects((current) => current.map((item) => (item.id === project.id ? project : item)))
   }, [])
+
+  const setupProject = projects.find((project) => project.id === setupProjectId) ?? null
+
+  const handleSetupConfigured = useCallback(
+    async (updated: Project, run: boolean) => {
+      updateProject(updated)
+      setSetupProjectId(null)
+      openProject(updated)
+      if (!run) return
+      try {
+        const { project: started } = await api.run(updated.id, {})
+        updateProject(started)
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Could not start the project.', 'error')
+      }
+    },
+    [notify, openProject, updateProject],
+  )
+
+  const stopRunningProject = useCallback(
+    async (project: Project) => {
+      try {
+        const { project: updated } = await api.stop(project.id)
+        setProjects((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+        notify(`${project.name} stopped — its dev server is gone.`, 'info')
+      } catch (error) {
+        notify(error instanceof Error ? error.message : `Could not stop ${project.name}.`, 'error')
+      }
+    },
+    [notify],
+  )
+
+  const stopAllRunning = useCallback(async () => {
+    try {
+      const { projects: next, stopped } = await api.stopAll()
+      setProjects(next)
+      notify(
+        stopped > 0
+          ? `Stopped ${stopped} project${stopped === 1 ? '' : 's'} — memory freed.`
+          : 'No projects were running.',
+        'info',
+      )
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not stop the running projects.', 'error')
+    }
+  }, [notify])
 
   const goHome = useCallback(() => {
     setActiveId(null)
@@ -140,6 +218,15 @@ export default function App() {
         <div className="tb-spacer" />
 
         <div className="tb-actions">
+          {runningProjects.length > 0 && (
+            <RunningMenu
+              running={runningProjects}
+              activeId={activeId}
+              onStop={stopRunningProject}
+              onStopAll={stopAllRunning}
+              onOpenProject={openProject}
+            />
+          )}
           <span className="tb-local">
             <span className="sys-dot ok" /> local only
           </span>
@@ -177,6 +264,7 @@ export default function App() {
           onProjectUpdate={updateProject}
           onNewProject={goHome}
           onOpenSettings={() => setSettingsOpen(true)}
+          onSetupProject={(project) => setSetupProjectId(project.id)}
           notify={notify}
         />
       ) : (
@@ -184,8 +272,11 @@ export default function App() {
           projects={projects}
           dockerAvailable={dockerAvailable}
           onOpenProject={openProject}
+          onProjectAdded={addProject}
           onDeleteProject={deleteProject}
+          onStopAll={stopAllRunning}
           onOpenSettings={() => setSettingsOpen(true)}
+          onSetupProject={(project) => setSetupProjectId(project.id)}
           notify={notify}
         />
       )}
@@ -197,7 +288,15 @@ export default function App() {
         onSaved={(next) => setSettings(next)}
         notify={notify}
       />
-      <ToastStack toasts={toasts} dismiss={dismiss} />
+      {setupProject && (
+        <SetupModal
+          project={setupProject}
+          onClose={() => setSetupProjectId(null)}
+          onConfigured={handleSetupConfigured}
+          notify={notify}
+        />
+      )}      <ToastStack toasts={toasts} dismiss={dismiss} />
     </div>
   )
 }
+

@@ -185,6 +185,43 @@ export async function quickResize(project: Project, payload: ResizePayload): Pro
   return finish(project, `Resized <${element.tag}> to ${width}×${height}px`)
 }
 
+/** Resolve the page's source file (static/multi-page sites) from the overlay's page path. */
+function resolvePageFile(pagePath: string | undefined, files: string[]): string | null {
+  if (!pagePath) return null
+  let rel = pagePath.split(/[?#]/)[0]
+  try {
+    rel = decodeURIComponent(rel)
+  } catch {
+    // keep the raw path
+  }
+  rel = rel.replace(/\\/g, '/').replace(/^\/+/, '')
+
+  const candidates: string[] = []
+  if (!rel) candidates.push('index.html')
+  else if (rel.endsWith('/')) candidates.push(`${rel}index.html`)
+  else {
+    candidates.push(rel, `${rel}.html`)
+    if (!/\.[a-z0-9]+$/i.test(rel)) candidates.push(`${rel}/index.html`)
+  }
+
+  const known = new Set(files.map((file) => file.replace(/\\/g, '/')))
+  for (const candidate of candidates) {
+    const normalized = candidate.replace(/^\/+/, '')
+    if (known.has(normalized)) return normalized
+  }
+  return null
+}
+
+function textOccurrences(content: string, oldText: string, region?: { start: number; end: number }) {
+  const start = region?.start ?? 0
+  const end = region?.end ?? content.length
+  const pattern = new RegExp(oldText.split(/\s+/).map(escapeRegex).join('\\s+'), 'g')
+  return [...content.slice(start, end).matchAll(pattern)].map((match) => ({
+    index: start + (match.index ?? 0),
+    length: match[0].length,
+  }))
+}
+
 export async function quickText(project: Project, payload: TextPayload): Promise<QuickResult> {
   const element = payload.element
   const oldText = (payload.oldText ?? '').trim()
@@ -197,11 +234,13 @@ export async function quickText(project: Project, payload: TextPayload): Promise
   }
 
   const files = await listCodeFiles(project.dir)
+  const pageFile = resolvePageFile(payload.pagePath, files)
+  const searchFiles = pageFile ? [pageFile] : files
   let target: { file: string; content: string; index: number; length: number } | null = null
   let totalMatches = 0
+  let anchored = false
 
-  const pattern = new RegExp(oldText.split(/\s+/).map(escapeRegex).join('\\s+'), 'g')
-  for (const file of files) {
+  for (const file of searchFiles) {
     let content: string
     try {
       const stat = fs.statSync(path.join(project.dir, file))
@@ -210,24 +249,47 @@ export async function quickText(project: Project, payload: TextPayload): Promise
     } catch {
       continue
     }
-    const matches = [...content.matchAll(pattern)]
+
+    // The selected element's own markup is the safest anchor: shared headers and footers
+    // repeat the same words all over big multi-page sites.
+    const anchor = (element.html ?? '').trim()
+    if (anchor) {
+      const at = content.indexOf(anchor)
+      if (at !== -1 && content.indexOf(anchor, at + 1) === -1) {
+        const inside = textOccurrences(content, oldText, { start: at, end: at + anchor.length })
+        if (inside.length === 1) {
+          target = { file, content, index: inside[0].index, length: inside[0].length }
+          anchored = true
+          break
+        }
+      }
+    }
+
+    const matches = textOccurrences(content, oldText)
     if (matches.length) {
       totalMatches += matches.length
       if (matches.length === 1) {
         target = {
           file,
           content,
-          index: matches[0].index ?? 0,
-          length: matches[0][0].length,
+          index: matches[0].index,
+          length: matches[0].length,
         }
       }
     }
   }
 
-  if (!target || totalMatches !== 1) {
+  if (!target || (!anchored && totalMatches !== 1)) {
+    if (totalMatches > 1) {
+      throw new Error(
+        pageFile
+          ? 'That text appears more than once on this page, so it cannot be safely changed automatically. Use the AI editor.'
+          : 'That text appears in more than one place, so it cannot be safely changed automatically. Use the AI editor.',
+      )
+    }
     throw new Error(
-      totalMatches > 1
-        ? 'That text appears in more than one place, so it cannot be safely changed automatically. Use the AI editor.'
+      pageFile
+        ? 'Could not locate that text in this page’s source file. Use the AI editor for this change.'
         : 'Could not locate that text in a source file. Use the AI editor for this change.',
     )
   }
@@ -440,3 +502,4 @@ export async function quickAdd(project: Project, input: AddElementInput): Promis
   fs.writeFileSync(file, next, 'utf8')
   return finish(project, `Added a ${input.kind} to ${entry}`)
 }
+

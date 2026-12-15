@@ -7,6 +7,8 @@ import {
   ChevronDown,
   Container,
   Copy,
+  Download,
+  ExternalLink,
   GitBranch,
   Grid3X3,
   History,
@@ -16,6 +18,7 @@ import {
   MessageSquare,
   Minus,
   MousePointer2,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -40,9 +43,11 @@ import { api } from '../api'
 import { cn, copyText, relativeTime, shortSource, statusLabel } from '../lib/utils'
 import FileTree from './FileTree'
 import FileViewer from './FileViewer'
+import type { FileTarget } from './FileTree'
 import DiffView from './DiffView'
 import AddElementModal, { type ElementKind } from './AddElementModal'
-import { Spinner, type ToastKind } from './Toasts'
+import ConfirmDialog from './ConfirmDialog'
+import { Spinner, type ToastKind, type ToastOptions } from './Toasts'
 
 const PREVIEW_ORIGIN = 'http://127.0.0.1:4848'
 
@@ -53,7 +58,8 @@ interface EditorProps {
   onProjectUpdate: (project: Project) => void
   onNewProject: () => void
   onOpenSettings: () => void
-  notify: (text: string, kind?: ToastKind) => void
+  onSetupProject: (project: Project) => void
+  notify: (text: string, kind?: ToastKind, options?: ToastOptions) => void
 }
 
 interface ChatEntry {
@@ -106,6 +112,7 @@ export default function Editor({
   onProjectUpdate,
   onNewProject,
   onOpenSettings,
+  onSetupProject,
   notify,
 }: EditorProps) {
   const [tab, setTab] = useState<'ai' | 'inspect' | 'changes'>('ai')
@@ -126,8 +133,14 @@ export default function Editor({
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [previewNonce, setPreviewNonce] = useState(0)
   const [filePath, setFilePath] = useState<string | null>(null)
+  const [fileTarget, setFileTarget] = useState<FileTarget | null>(null)
   const [editPath, setEditPath] = useState<string | null>(null)
+  const [editTarget, setEditTarget] = useState<FileTarget | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [prLink, setPrLink] = useState<{ url: string; number?: number } | null>(null)
+  const [undoPrompt, setUndoPrompt] = useState(false)
+  const [undoBusy, setUndoBusy] = useState(false)
+  const [undoError, setUndoError] = useState('')
   const [commits, setCommits] = useState<CommitRow[]>([])
   const [dirty, setDirty] = useState(false)
   const [selectedHash, setSelectedHash] = useState<string | null>(null)
@@ -410,12 +423,16 @@ export default function Editor({
     }
   }
 
-  async function undoLatest() {
-    if (!canUndo) return
-    const confirmed = window.confirm(
-      'Undo the latest LiveGrid edit? This resets the workspace files to the previous commit.',
-    )
-    if (!confirmed) return
+  function requestUndo() {
+    if (!canUndo || busyAction) return
+    setUndoError('')
+    setUndoPrompt(true)
+  }
+
+  async function performUndo() {
+    if (!canUndo || undoBusy) return
+    setUndoBusy(true)
+    setUndoError('')
     setBusyAction('Undoing…')
     try {
       const result = await api.undo(project.id)
@@ -423,9 +440,11 @@ export default function Editor({
       await refreshChanges(true)
       reloadPreview()
       setTab('changes')
+      setUndoPrompt(false)
     } catch (error) {
-      notify(error instanceof Error ? error.message : 'Undo failed.', 'error')
+      setUndoError(error instanceof Error ? error.message : 'Undo failed.')
     } finally {
+      setUndoBusy(false)
       setBusyAction(null)
     }
   }
@@ -435,7 +454,14 @@ export default function Editor({
     setBusyAction('Opening pull request…')
     try {
       const { pr } = await api.requestPr(project.id)
-      notify(`Pull request opened: ${pr.branch} → ${pr.base}`, 'success')
+      setPrLink({ url: pr.url, number: pr.number })
+      const action = pr.reused ? 'Pull request updated' : 'Pull request opened'
+      const number = pr.number ? ` #${pr.number}` : ''
+      const forkNote = pr.fork && !pr.reused ? ` from your fork ${pr.fork}` : ''
+      notify(`${action}${number}${forkNote}: ${pr.branch} → ${pr.base}`, 'success', {
+        href: pr.url,
+        linkText: pr.number ? `Open PR #${pr.number}` : 'Open PR',
+      })
       window.open(pr.url, '_blank', 'noopener,noreferrer')
       await refreshChanges(true)
     } catch (error) {
@@ -446,9 +472,14 @@ export default function Editor({
   }
 
   function launch(docker = false) {
+    if (!docker && !project.runConfig && project.stack.needsSetup) {
+      onSetupProject(project)
+      return
+    }
     const remembered = Number(window.localStorage.getItem(`livegrid.port.${project.id}`))
     const fallback =
       project.run.port ??
+      project.runConfig?.preferredPort ??
       (Number.isInteger(remembered) && remembered >= 1024 && remembered <= 65535 ? remembered : 3000)
     setPortValue(String(fallback))
     setPortError('')
@@ -549,6 +580,7 @@ export default function Editor({
     setConsoleOpen(false)
     setSelectedHash(null)
     setDiff('')
+    setPrLink(null)
     void refreshChanges(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
@@ -763,7 +795,8 @@ export default function Editor({
   }, [sidebarWidth, inspectorWidth])
 
   const previewSrc = `${PREVIEW_ORIGIN}/p/${project.id}/?lg=${previewNonce}`
-  const previewDisplay = `${PREVIEW_ORIGIN.replace('http://', '')}/p/${project.id.slice(0, 8)}/`
+  const previewHref = project.run.url ?? `${PREVIEW_ORIGIN}/p/${project.id}/`
+  const previewDisplay = previewHref.replace(/^https?:\/\//, '')
   const initials = project.name.slice(0, 2).toUpperCase()
 
   return (
@@ -798,7 +831,17 @@ export default function Editor({
           )}
         </div>
 
-        <FileTree projectId={project.id} onOpenFile={setFilePath} onEditFile={setEditPath} />
+        <FileTree
+          projectId={project.id}
+          onOpenFile={(path, target) => {
+            setFileTarget(target ?? null)
+            setFilePath(path)
+          }}
+          onEditFile={(path, target) => {
+            setEditTarget(target ?? null)
+            setEditPath(path)
+          }}
+        />
 
         <div className="side-foot">
           <div className="meta-row">
@@ -900,7 +943,12 @@ export default function Editor({
                 <Spinner size={12} /> {busyAction}
               </span>
             )}
-            <button className="tool-btn" onClick={undoLatest} disabled={!canUndo} title="Undo last LiveGrid edit">
+            <button
+              className="tool-btn"
+              onClick={requestUndo}
+              disabled={!canUndo || Boolean(busyAction)}
+              title="Undo last LiveGrid edit"
+            >
               <RotateCcw size={15} />
             </button>
             <button className="tool-btn" onClick={() => reloadPreview(false)} title="Reload preview" disabled={!isRunning}>
@@ -943,11 +991,17 @@ export default function Editor({
                     <i />
                     <i />
                   </span>
-                  <span className="frame-url" title="This in-app browser is the live site with editing enabled">
+                  <a
+                    className="frame-url"
+                    href={previewHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open the live site in a new tab. The frame below uses LiveGrid's editing proxy."
+                  >
                     {previewDisplay}
-                  </span>
+                  </a>
                   <span className="frame-live">
-                    <span /> in-app browser · editable
+                    <span /> {project.snapshot ? 'local snapshot · editable' : 'in-app browser · editable'}
                   </span>
                   <button className="frame-reload" onClick={() => reloadPreview(false)} title="Reload">
                     <RefreshCw size={12} />
@@ -1109,7 +1163,14 @@ export default function Editor({
                   {message.files && message.files.length > 0 && (
                     <div className="msg-files">
                       {message.files.slice(0, 6).map((file) => (
-                        <button key={file} className="file-chip" onClick={() => setFilePath(file)}>
+                        <button
+                          key={file}
+                          className="file-chip"
+                          onClick={() => {
+                            setFileTarget(null)
+                            setFilePath(file)
+                          }}
+                        >
                           {file}
                         </button>
                       ))}
@@ -1255,16 +1316,31 @@ export default function Editor({
                     </p>
                   )}
                   {candidates.map((candidate) => (
-                    <button
-                      key={`${candidate.path}:${candidate.line}`}
-                      className="candidate"
-                      onClick={() => setFilePath(candidate.path)}
-                      title={candidate.preview}
-                    >
-                      <span className="candidate-path">{candidate.path}</span>
-                      <span className="candidate-line">line {candidate.line}</span>
-                      <span className="candidate-preview">{candidate.preview}</span>
-                    </button>
+                    <div className="candidate-row" key={`${candidate.path}:${candidate.line}`}>
+                      <button
+                        className="candidate"
+                        onClick={() => {
+                          setFileTarget(null)
+                          setFilePath(candidate.path)
+                        }}
+                        title={candidate.preview}
+                      >
+                        <span className="candidate-path">{candidate.path}</span>
+                        <span className="candidate-line">line {candidate.line}</span>
+                        <span className="candidate-preview">{candidate.preview}</span>
+                      </button>
+                      <button
+                        className="candidate-edit"
+                        onClick={() => {
+                          setEditTarget(null)
+                          setEditPath(candidate.path)
+                        }}
+                        title={`Edit ${candidate.path}`}
+                        aria-label={`Edit ${candidate.path}`}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    </div>
                   ))}
                 </div>
 
@@ -1325,35 +1401,98 @@ export default function Editor({
             <div className="changes-foot">
               {canUndo ? (
                 <>
-                  <button className="btn btn-undo btn-sm" onClick={undoLatest} disabled={Boolean(busyAction)}>
+                  <button className="btn btn-undo btn-sm" onClick={requestUndo} disabled={Boolean(busyAction)}>
                     <RotateCcw size={13} /> Undo latest edit
                   </button>
-                  <button className="btn btn-pr btn-sm" onClick={requestPr} disabled={Boolean(busyAction)}>
-                    <GitBranch size={13} /> {busyAction === 'Opening pull request…' ? 'Opening PR…' : 'Request PR'}
-                  </button>
+                  {!project.snapshot && (
+                    <button className="btn btn-pr btn-sm" onClick={requestPr} disabled={Boolean(busyAction)}>
+                      <GitBranch size={13} /> {busyAction === 'Opening pull request…' ? 'Opening PR…' : 'Request PR'}
+                    </button>
+                  )}
+                  {prLink && (
+                    <a
+                      className="pr-link"
+                      href={prLink.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open pull request on GitHub"
+                    >
+                      <ExternalLink size={12} /> {prLink.number ? `PR #${prLink.number}` : 'Open PR'}
+                    </a>
+                  )}
                 </>
               ) : (
                 <span className="changes-hint">
                   <Sparkles size={12} /> Make a change to create the first LiveGrid commit.
                 </span>
               )}
+              {project.snapshot && (
+                <a
+                  className="btn btn-ghost btn-sm"
+                  href={`/api/projects/${project.id}/snapshot`}
+                  download
+                  title="Download the edited page as a single HTML file"
+                >
+                  <Download size={13} /> Download HTML
+                </a>
+              )}
             </div>
           </div>
         )}
       </aside>
 
-      {filePath && <FileViewer projectId={project.id} filePath={filePath} onClose={() => setFilePath(null)} />}
+      {filePath && (
+        <FileViewer
+          projectId={project.id}
+          filePath={filePath}
+          initialQuery={fileTarget?.query}
+          initialLine={fileTarget?.line}
+          onClose={() => {
+            setFilePath(null)
+            setFileTarget(null)
+          }}
+          onEdit={() => {
+            setEditTarget(fileTarget)
+            setEditPath(filePath)
+            setFilePath(null)
+            setFileTarget(null)
+          }}
+        />
+      )}
 
       {editPath && (
         <FileViewer
           projectId={project.id}
           filePath={editPath}
           editable
-          onClose={() => setEditPath(null)}
+          initialQuery={editTarget?.query}
+          initialLine={editTarget?.line}
+          onClose={() => {
+            setEditPath(null)
+            setEditTarget(null)
+          }}
           onSaved={(commit) => {
             notify(commit ? `Saved ${editPath} — commit ${commit}` : 'Saved. Nothing to commit.', 'success')
             void refreshChanges(true)
             reloadPreview()
+          }}
+        />
+      )}
+
+      {undoPrompt && (
+        <ConfirmDialog
+          title="Undo the latest edit?"
+          description="This resets the workspace files to the previous commit. The undone LiveGrid commit stays in the project's git history, so nothing is lost."
+          confirmLabel="Undo edit"
+          busyLabel="Undoing…"
+          busy={undoBusy}
+          error={undoError}
+          icon={<RotateCcw size={16} />}
+          onConfirm={performUndo}
+          onCancel={() => {
+            if (undoBusy) return
+            setUndoPrompt(false)
+            setUndoError('')
           }}
         />
       )}
@@ -1489,6 +1628,7 @@ function RunPanel({
 }) {
   const busy = project.run.status === 'installing' || project.run.status === 'starting'
   const error = project.run.status === 'error'
+  const needsSetup = Boolean(project.stack.needsSetup && !project.runConfig)
   const tail = logs.slice(-6)
 
   return (
@@ -1517,10 +1657,13 @@ function RunPanel({
           </>
         ) : (
           <>
-            <h2>Ready to launch</h2>
+            <h2>{needsSetup ? 'One setup choice needed' : 'Ready to launch'}</h2>
             <p>
-              LiveGrid will {project.stack.isStatic ? 'serve the static files' : 'install and start the dev server'}, then
-              drop the live page into the editable canvas.
+              {needsSetup
+                ? 'LiveGrid could not confidently detect the folder or start command. Choose the setup once — it is saved for next time.'
+                : `LiveGrid will ${
+                    project.stack.isStatic ? 'serve the static files' : 'install and start the dev server'
+                  }, then drop the live page into the editable canvas.`}
             </p>
           </>
         )}
@@ -1544,7 +1687,15 @@ function RunPanel({
 
         <div className="run-actions">
           <button className="btn btn-lime" onClick={onRun} disabled={busy || Boolean(busyAction)}>
-            {busy ? <><Spinner size={14} /> Working…</> : <><Play size={14} /> {error ? 'Retry' : 'Run project'}</>}
+            {busy ? (
+              <>
+                <Spinner size={14} /> Working…
+              </>
+            ) : (
+              <>
+                <Play size={14} /> {needsSetup ? 'Choose setup' : error ? 'Retry' : 'Run project'}
+              </>
+            )}
           </button>
           {project.stack.hasCompose && dockerAvailable && (
             <button className="btn btn-outline" onClick={onRunDocker} disabled={busy || Boolean(busyAction)}>
@@ -1562,3 +1713,4 @@ function RunPanel({
     </div>
   )
 }
+

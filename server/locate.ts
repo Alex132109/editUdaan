@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import fg from 'fast-glob'
-import type { LocateCandidate } from '../shared/types.js'
+import type { CodeMatch, CodeSearchResult, LocateCandidate } from '../shared/types.js'
 import { safeJoin, truncate } from './util.js'
 
 export const IGNORE_GLOBS = [
@@ -88,6 +88,68 @@ export async function listCodeFiles(projectDir: string): Promise<string[]> {
     suppressErrors: true,
   })
   return files.sort((a, b) => a.localeCompare(b)).slice(0, 900)
+}
+
+/**
+ * Build a short snippet around a match so long lines never hide the keyword.
+ */
+function previewAround(line: string, needle: string): string {
+  const compact = line.replace(/\s+/g, ' ').trim()
+  const at = compact.toLowerCase().indexOf(needle.toLowerCase())
+  if (at === -1) return truncate(compact, 180)
+  const start = Math.max(0, at - 60)
+  const end = Math.min(compact.length, at + needle.length + 90)
+  return `${start > 0 ? '…' : ''}${compact.slice(start, end)}${end < compact.length ? '…' : ''}`
+}
+
+/**
+ * Keyword search over the project's source files, used by the sidebar search.
+ * Returns one row per matching line so the UI can point at exact locations.
+ */
+export async function searchCode(
+  projectDir: string,
+  rawQuery: string,
+  limit = 80,
+): Promise<CodeSearchResult> {
+  const query = rawQuery.trim()
+  if (query.length < 2) return { matches: [], truncated: false }
+
+  const needle = query.toLowerCase()
+  const files = (await listCodeFiles(projectDir)).filter(
+    (file) => !/\.min\.|package-lock|yarn\.lock|pnpm-lock/i.test(file),
+  )
+  const matches: CodeMatch[] = []
+  const maxPerFile = 6
+
+  for (const file of files) {
+    let content: string
+    try {
+      const stat = fs.statSync(path.join(projectDir, file))
+      if (stat.size > 400 * 1024) continue
+      content = fs.readFileSync(path.join(projectDir, file), 'utf8')
+    } catch {
+      continue
+    }
+
+    let fileMatches = 0
+    const lines = content.split('\n')
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]
+      const at = line.toLowerCase().indexOf(needle)
+      if (at === -1) continue
+      if (matches.length >= limit) return { matches, truncated: true }
+
+      matches.push({
+        path: file,
+        line: index + 1,
+        preview: previewAround(line, query),
+      })
+      fileMatches++
+      if (fileMatches >= maxPerFile) break
+    }
+  }
+
+  return { matches, truncated: false }
 }
 
 export function readTextFile(projectDir: string, relative: string): string {
@@ -182,3 +244,4 @@ export async function locateSource(
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+

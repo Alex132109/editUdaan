@@ -6,17 +6,33 @@ import fastifyStatic from '@fastify/static'
 import { BRIDGE_PORT, PREVIEW_PORT, ROOT, findFreePort, isPortFree } from './util.js'
 import { addClient, logs, removeClient } from './bus.js'
 import { listProjects, removeProject, saveSettings, settings } from './store.js'
-import { detectDocker, importDemo, importProject } from './projects.js'
-import { cleanupAll, disposeRuntime, prebuildDocker, startProject, stopProject } from './runner.js'
+import { cancelSetup, configureProject, detectDocker, getSetupOptions, importDemo, importProject, importSnapshot } from './projects.js'
+import {
+  cleanupAll,
+  cleanupOrphanedProjects,
+  disposeRuntime,
+  isProjectRunning,
+  prebuildDocker,
+  startProject,
+  stopProject,
+} from './runner.js'
+import { MAX_CONCURRENT_RUNS } from '../shared/limits.js'
 import { startPreviewProxy } from './preview.js'
-import { listProjectFiles, languageFor, locateSource, readTextFile } from './locate.js'
+import { listProjectFiles, languageFor, locateSource, readTextFile, searchCode } from './locate.js'
 import { checkpointIfDirty, commitAll, hasChanges, listCommits, showCommit, undoLastEdit } from './gitops.js'
 import { quickAdd, quickMove, quickResize, quickText, type AddElementInput } from './quick.js'
 import { runAiEdit } from './ai.js'
 import { requestPullRequest } from './pr.js'
 import { findProject } from './projects.js'
-import { WORKSPACES_DIR, safeJoin } from './util.js'
-import type { ElementInfo, MovePayload, PlacePayload, ResizePayload, TextPayload } from '../shared/types.js'
+import { WORKSPACES_DIR, safeJoin, slugify } from './util.js'
+import type {
+  ElementInfo,
+  MovePayload,
+  PlacePayload,
+  ResizePayload,
+  RunConfigInput,
+  TextPayload,
+} from '../shared/types.js'
 
 const app = Fastify({
   logger: false,
@@ -112,19 +128,36 @@ app.get('/api/projects', () => ({
 }))
 
 app.post(
+  '/api/projects/stop-all',
+  safe(async () => {
+    const running = listProjects().filter(isProjectRunning)
+    for (const project of running) {
+      await stopProject(project)
+    }
+    return { stopped: running.length, projects: listProjects() }
+  }),
+)
+
+app.post(
   '/api/projects/import',
   safe(async (req) => {
     const body = (req.body ?? {}) as Record<string, unknown>
     const source = String(body.source ?? '')
     const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : undefined
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined
-    const project = await importProject({ source, branch, name })
-    if (project.stack.hasCompose) {
-      // Warm the Docker image in the background so the first Run is fast.
-      void detectDocker().then((available) => {
-        if (available) void prebuildDocker(project)
-      })
-    }
+    const project = await importProject({
+      source,
+      branch,
+      name,
+      onReady: (ready) => {
+        if (!ready.stack.hasCompose) return
+        // Warm the Docker image once the repo and host dependencies are ready,
+        // so the first Run is fast.
+        void detectDocker().then((available) => {
+          if (available) void prebuildDocker(ready)
+        })
+      },
+    })
     return { project }
   }),
 )
@@ -137,11 +170,55 @@ app.post(
   }),
 )
 
+app.post(
+  '/api/projects/snapshot',
+  safe(async (req) => {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const project = await importSnapshot({
+      url: String(body.url ?? ''),
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined,
+    })
+    return { project }
+  }),
+)
+
 app.get(
   '/api/projects/:id',
   safe(async (req) => {
     const { id } = req.params as { id: string }
     return { project: findProject(id) }
+  }),
+)
+
+app.get(
+  '/api/projects/:id/setup',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    return getSetupOptions(id)
+  }),
+)
+
+app.post(
+  '/api/projects/:id/configure',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const body = (req.body ?? {}) as RunConfigInput
+    const project = await configureProject(id, body)
+    return { project }
+  }),
+)
+
+app.get(
+  '/api/projects/:id/snapshot',
+  safe(async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const project = findProject(id)
+    if (!project.snapshot) throw new Error('This project is not a website snapshot.')
+    const file = path.join(project.dir, 'index.html')
+    if (!fs.existsSync(file)) throw new Error('The snapshot file is missing from the workspace.')
+    reply.header('content-disposition', `attachment; filename="${slugify(project.name) || 'snapshot'}.html"`)
+    reply.type('text/html; charset=utf-8')
+    return fs.readFileSync(file)
   }),
 )
 
@@ -153,6 +230,19 @@ app.post(
     const body = (req.body ?? {}) as Record<string, unknown>
     const docker = body.docker === true
     const port = typeof body.port === 'number' && Number.isFinite(body.port) ? body.port : undefined
+    const alreadyRunning = listProjects().filter(
+      (item) => item.id !== project.id && isProjectRunning(item),
+    )
+    if (alreadyRunning.length >= MAX_CONCURRENT_RUNS) {
+      reply.code(409)
+      const names = alreadyRunning.map((item) => item.name).join(', ')
+      return {
+        error:
+          `${names} ${alreadyRunning.length === 1 ? 'is' : 'are'} already running. ` +
+          `LiveGrid keeps at most ${MAX_CONCURRENT_RUNS} sites live at once so your CPU and RAM stay free. ` +
+          `Stop one from the running menu in the top bar, then try again.`,
+      }
+    }
     if (port !== undefined) {
       if (!Number.isInteger(port) || port < 1024 || port > 65535) {
         reply.code(400)
@@ -195,6 +285,16 @@ app.get(
     const { id } = req.params as { id: string }
     const project = findProject(id)
     return { files: await listProjectFiles(project.dir) }
+  }),
+)
+
+app.get(
+  '/api/projects/:id/search',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const { q } = req.query as { q?: string }
+    const project = findProject(id)
+    return await searchCode(project.dir, String(q ?? ''))
   }),
 )
 
@@ -365,6 +465,7 @@ app.delete(
     if (!projectDir.startsWith(workspaceRoot + path.sep)) {
       throw new Error('Refusing to delete a folder outside the LiveGrid workspaces directory.')
     }
+    await cancelSetup(id)
     await stopProject(project)
     disposeRuntime(id)
     fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -404,6 +505,13 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
   })
 }
 
+// A previous bridge (often a `tsx watch` reload) can leave project dev servers
+// running with no runtime attached. Stop them before serving requests — but
+// only when no other bridge instance owns the port.
+const staleProcesses = (await isPortFree(BRIDGE_PORT))
+  ? await cleanupOrphanedProjects(listProjects())
+  : 0
+
 await detectDocker()
 
 try {
@@ -412,6 +520,9 @@ try {
   console.log('  LiveGrid bridge   http://127.0.0.1:' + BRIDGE_PORT)
   console.log('  LiveGrid editor   http://127.0.0.1:5173  (npm run dev)')
   console.log('  Preview proxy     http://127.0.0.1:' + PREVIEW_PORT)
+  if (staleProcesses > 0) {
+    console.log(`  Stopped ${staleProcesses} stale project process${staleProcesses === 1 ? '' : 'es'}`)
+  }
   startPreviewProxy()
 } catch (error) {
   console.error('Failed to start the LiveGrid bridge:', error)
@@ -437,3 +548,4 @@ process.on('SIGTERM', shutdown)
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled rejection:', reason)
 })
+

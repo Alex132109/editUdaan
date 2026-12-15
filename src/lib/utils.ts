@@ -21,6 +21,11 @@ export function shortSource(source: string): string {
     .replace(/\.git$/, '')
 }
 
+/** A project is using resources whenever a dev server exists for it. */
+export function isRunLive(status: string): boolean {
+  return status === 'running' || status === 'starting' || status === 'installing'
+}
+
 export function statusLabel(status: string): string {
   switch (status) {
     case 'running':
@@ -50,3 +55,4 @@ export async function copyText(value: string): Promise<boolean> {
     return false
   }
 }
+

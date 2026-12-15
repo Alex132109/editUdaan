@@ -1,5 +1,6 @@
 import type {
   AiResult,
+  CodeSearchResult,
   CommitInfo,
   ElementInfo,
   LocateCandidate,
@@ -9,7 +10,9 @@ import type {
   Project,
   QuickResult,
   ResizePayload,
+  RunConfigInput,
   SettingsPublic,
+  SetupOptions,
   TextPayload,
 } from '../shared/types'
 
@@ -43,6 +46,14 @@ export const api = {
 
   project: (id: string) => request<{ project: Project }>(`/api/projects/${id}`),
 
+  setupOptions: (id: string) => request<SetupOptions>(`/api/projects/${id}/setup`),
+
+  configure: (id: string, payload: RunConfigInput) =>
+    request<{ project: Project }>(`/api/projects/${id}/configure`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   importProject: (payload: { source: string; branch?: string; name?: string }) =>
     request<{ project: Project }>('/api/projects/import', {
       method: 'POST',
@@ -50,6 +61,12 @@ export const api = {
     }),
 
   demo: () => request<{ project: Project }>('/api/projects/demo', { method: 'POST' }),
+
+  snapshot: (payload: { url: string; name?: string }) =>
+    request<{ project: Project }>('/api/projects/snapshot', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   deleteProject: (id: string) =>
     request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
@@ -63,6 +80,11 @@ export const api = {
   stop: (id: string) =>
     request<{ project: Project }>(`/api/projects/${id}/stop`, { method: 'POST' }),
 
+  stopAll: () =>
+    request<{ stopped: number; projects: Project[] }>('/api/projects/stop-all', {
+      method: 'POST',
+    }),
+
   freePort: (preferred?: number) =>
     request<{ port: number }>(
       `/api/ports/free${preferred ? `?preferred=${preferred}` : ''}`,
@@ -73,6 +95,9 @@ export const api = {
 
   files: (id: string) =>
     request<{ files: string[] }>(`/api/projects/${id}/files`),
+
+  search: (id: string, query: string) =>
+    request<CodeSearchResult>(`/api/projects/${id}/search?q=${encodeURIComponent(query)}`),
 
   file: (id: string, filePath: string) =>
     request<{ path: string; language: string; content: string }>(
@@ -146,3 +171,4 @@ export const api = {
 
   system: () => request<{ dockerAvailable: boolean }>('/api/system'),
 }
+

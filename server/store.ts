@@ -33,10 +33,24 @@ export const settings: StoredSettings = Object.assign(
   readJson<Partial<StoredSettings>>(SETTINGS_FILE, {}),
 )
 
-let projects: Project[] = readJson<PersistedState>(STATE_FILE, { projects: [] }).projects.map((project) => ({
-  ...project,
-  run: { ...emptyRun },
-}))
+let projects: Project[] = readJson<PersistedState>(STATE_FILE, { projects: [] }).projects.map((project) => {
+  const interrupted =
+    project.setup && (project.setup.phase === 'cloning' || project.setup.phase === 'installing')
+  return {
+    ...project,
+    run: { ...emptyRun },
+    setup: interrupted
+      ? {
+          ...project.setup!,
+          phase: 'error' as const,
+          message: 'Setup was interrupted',
+          error:
+            'LiveGrid restarted before this workspace finished setting up. Delete it and import again.',
+          finishedAt: new Date().toISOString(),
+        }
+      : project.setup ?? null,
+  }
+})
 
 export function listProjects(): Project[] {
   return projects
@@ -67,3 +81,4 @@ export function saveSettings(partial: Partial<StoredSettings>) {
   Object.assign(settings, partial)
   writeJson(SETTINGS_FILE, settings)
 }
+

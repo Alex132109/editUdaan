@@ -1,12 +1,19 @@
 import { useCallback, useState } from 'react'
-import { Check, Info, TriangleAlert, X } from 'lucide-react'
+import { Check, ExternalLink, Info, TriangleAlert, X } from 'lucide-react'
 
 export type ToastKind = 'success' | 'error' | 'info'
+
+export interface ToastOptions {
+  href?: string
+  linkText?: string
+}
 
 export interface ToastItem {
   id: number
   text: string
   kind: ToastKind
+  href?: string
+  linkText?: string
 }
 
 export function useToasts() {
@@ -16,12 +23,15 @@ export function useToasts() {
     setToasts((current) => current.filter((toast) => toast.id !== id))
   }, [])
 
-  const notify = useCallback((text: string, kind: ToastKind = 'success') => {
+  const notify = useCallback((text: string, kind: ToastKind = 'success', options?: ToastOptions) => {
     const id = Date.now() + Math.random()
-    setToasts((current) => [...current.slice(-3), { id, text, kind }])
+    setToasts((current) => [
+      ...current.slice(-3),
+      { id, text, kind, href: options?.href, linkText: options?.linkText },
+    ])
     window.setTimeout(() => {
       setToasts((current) => current.filter((toast) => toast.id !== id))
-    }, 4800)
+    }, options?.href ? 10000 : 4800)
   }, [])
 
   return { toasts, notify, dismiss }
@@ -37,6 +47,17 @@ export function ToastStack({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: 
             {toast.kind === 'success' ? <Check size={14} /> : toast.kind === 'error' ? <TriangleAlert size={14} /> : <Info size={14} />}
           </span>
           <span className="toast-text">{toast.text}</span>
+          {toast.href && (
+            <a
+              className="toast-link"
+              href={toast.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => dismiss(toast.id)}
+            >
+              {toast.linkText ?? 'Open'} <ExternalLink size={11} />
+            </a>
+          )}
           <button className="toast-close" onClick={() => dismiss(toast.id)} aria-label="Dismiss">
             <X size={13} />
           </button>
@@ -51,3 +72,4 @@ export function Spinner({ size = 16 }: { size?: number }) {
     <span className="spinner" style={{ width: size, height: size }} aria-label="Loading" />
   )
 }
+
