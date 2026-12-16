@@ -28,6 +28,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  TriangleAlert,
   Type,
   Wand2,
   X,
@@ -154,6 +155,7 @@ export default function Editor({
   const [portValue, setPortValue] = useState('3000')
   const [portError, setPortError] = useState('')
   const [portFinding, setPortFinding] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
   const [sidebarWidth, setSidebarWidth] = useState(() => storedPanelWidth('sidebar'))
   const [inspectorWidth, setInspectorWidth] = useState(() => storedPanelWidth('inspector'))
   const [resizingPanel, setResizingPanel] = useState<PanelSide | null>(null)
@@ -269,6 +271,22 @@ export default function Editor({
       },
       '*',
     )
+  }
+
+  async function checkPreviewConnection() {
+    if (!isRunning) return
+    try {
+      const { reachable, status } = await api.ping(project.id)
+      if (!reachable && status === 'running') {
+        setPreviewError(
+          'The preview server is not responding. The dev process may have stopped. Click Run to restart.',
+        )
+      } else if (reachable) {
+        setPreviewError(null)
+      }
+    } catch {
+      // Ping failing is not fatal — the iframe onError will handle the UI.
+    }
   }
 
   function changeMode(next: 'interact' | 'edit') {
@@ -663,6 +681,21 @@ export default function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, gridOn, gridSize, snap, placementKind, previewNonce, isRunning])
 
+  // Periodically check that the dev server is still reachable while running.
+  useEffect(() => {
+    if (!isRunning) {
+      setPreviewError(null)
+      return
+    }
+    let timer: number | null = null
+    checkPreviewConnection()
+    timer = window.setInterval(checkPreviewConnection, 10_000)
+    return () => {
+      if (timer) window.clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, project.id])
+
   // Listen to overlay messages.
   const messageHandler = useRef<(data: any) => void>(() => {})
   messageHandler.current = (data: any) => {
@@ -1010,39 +1043,73 @@ export default function Editor({
           <div className="preview-shell">
             {isRunning ? (
               <div className="frame">
-                <div className="frame-bar">
-                  <span className="frame-dots">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <a
-                    className="frame-url"
-                    href={previewHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Open the live site in a new tab. The frame below uses LiveGrid's editing proxy."
-                  >
-                    {previewDisplay}
-                  </a>
-                  <span className="frame-live">
-                    <span /> {project.snapshot ? 'local snapshot · editable' : 'in-app browser · editable'}
-                  </span>
-                  <button className="frame-reload" onClick={() => reloadPreview(false)} title="Reload">
-                    <RefreshCw size={12} />
-                  </button>
-                </div>
-                <iframe
-                  key={previewNonce}
-                  ref={iframeRef}
-                  className="preview-frame"
-                  src={previewSrc}
-                  title={`${project.name} preview`}
-                  onLoad={() => {
-                    sendConfig()
-                    window.setTimeout(sendConfig, 300)
-                  }}
-                />
+                {previewError ? (
+                  <div className="preview-error">
+                    <div className="preview-error-card">
+                      <TriangleAlert size={20} />
+                      <h3>Preview connection lost</h3>
+                      <p>{previewError}</p>
+                      <button
+                        className="btn btn-live"
+                        onClick={() => {
+                          setPreviewError(null)
+                          void launch(false)
+                        }}
+                      >
+                        <Play size={13} /> Restart dev server
+                      </button>
+                      <button
+                        className="btn btn-ghost"
+                        onClick={() => reloadPreview(false)}
+                        title="Retry loading the preview"
+                      >
+                        <RefreshCw size={13} /> Retry
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="frame-bar">
+                      <span className="frame-dots">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <a
+                        className="frame-url"
+                        href={previewHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open the live site in a new tab. The frame below uses LiveGrid's editing proxy."
+                      >
+                        {previewDisplay}
+                      </a>
+                      <span className="frame-live">
+                        <span /> {project.snapshot ? 'local snapshot · editable' : 'in-app browser · editable'}
+                      </span>
+                      <button className="frame-reload" onClick={() => reloadPreview(false)} title="Reload">
+                        <RefreshCw size={12} />
+                      </button>
+                    </div>
+                    <iframe
+                      key={previewNonce}
+                      ref={iframeRef}
+                      className="preview-frame"
+                      src={previewSrc}
+                      title={`${project.name} preview`}
+                      onLoad={() => {
+                        setPreviewError(null)
+                        sendConfig()
+                        window.setTimeout(sendConfig, 300)
+                      }}
+                      onError={() => {
+                        setPreviewError(
+                          'The preview iframe could not load. The dev server may not be responding.',
+                        )
+                      }}
+                    />
+                  </>
+                )}
               </div>
             ) : (
               <RunPanel

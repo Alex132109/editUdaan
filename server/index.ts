@@ -3,7 +3,7 @@ import path from 'node:path'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import websocket from '@fastify/websocket'
 import fastifyStatic from '@fastify/static'
-import { BRIDGE_PORT, PREVIEW_PORT, ROOT, findFreePort, isPortFree } from './util.js'
+import { BRIDGE_PORT, PREVIEW_PORT, ROOT, findFreePort, isPortFree, urlResponds } from './util.js'
 import { addClient, logs, removeClient } from './bus.js'
 import { listProjects, removeProject, saveSettings, settings } from './store.js'
 import { cancelSetup, configureProject, detectDocker, getSetupOptions, importDemo, importProject, importSnapshot } from './projects.js'
@@ -11,6 +11,7 @@ import {
   cleanupAll,
   cleanupOrphanedProjects,
   disposeRuntime,
+  getTarget,
   isProjectRunning,
   prebuildDocker,
   startProject,
@@ -267,6 +268,20 @@ app.post(
     const project = findProject(id)
     await stopProject(project)
     return { project }
+  }),
+)
+
+app.get(
+  '/api/projects/:id/ping',
+  safe(async (req) => {
+    const { id } = req.params as { id: string }
+    const project = findProject(id)
+    const target = getTarget(id)
+    if (!target) {
+      return { reachable: false, target: null, status: project.run.status }
+    }
+    const ok = await urlResponds(target, 1500)
+    return { reachable: ok, target, status: project.run.status }
   }),
 )
 

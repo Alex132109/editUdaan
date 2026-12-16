@@ -80,6 +80,11 @@ export const api = {
   stop: (id: string) =>
     request<{ project: Project }>(`/api/projects/${id}/stop`, { method: 'POST' }),
 
+  ping: (id: string) =>
+    request<{ reachable: boolean; target: string | null; status: string }>(
+      `/api/projects/${id}/ping`,
+    ),
+
   stopAll: () =>
     request<{ stopped: number; projects: Project[] }>('/api/projects/stop-all', {
       method: 'POST',

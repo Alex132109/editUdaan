@@ -165,7 +165,25 @@ export async function startProject(
   options: { docker?: boolean; port?: number } = {},
 ): Promise<void> {
   if (isProjectRunning(project)) {
-    throw new Error('This project is already running or starting.')
+    // If the status says running/starting/installing but the runtime is gone
+    // (for example after a bridge restart or a crashed dev server), clear the
+    // stale state so the user can start again instead of being locked out.
+    const rt = runtimes.get(project.id)
+    const isActuallyAlive =
+      rt && (rt.child != null || rt.staticServer != null || rt.target != null)
+    if (isActuallyAlive) {
+      throw new Error('This project is already running or starting.')
+    }
+    // Stale running state — clear it and allow a fresh start.
+    updateRun(project, {
+      status: 'idle',
+      mode: null,
+      port: null,
+      url: null,
+      error: null,
+      startedAt: null,
+    })
+    pushLog(project.id, '▸ Cleared stale run state. You can start again.')
   }
   const rt = runtime(project)
   rt.stopping = false

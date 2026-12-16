@@ -2424,6 +2424,41 @@ a.frame-url:hover {
   background: #fff;
 }
 
+.preview-error {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  background: #0a0d11;
+}
+
+.preview-error-card {
+  max-width: 480px;
+  padding: 32px 24px;
+  border: 1px solid rgba(255, 110, 110, 0.25);
+  border-radius: 12px;
+  background: rgba(255, 110, 110, 0.06);
+  text-align: center;
+  color: var(--fg);
+}
+
+.preview-error-card h3 {
+  margin: 8px 0 6px;
+  font-size: 16px;
+  color: var(--red);
+}
+
+.preview-error-card p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.preview-error-card .btn {
+  margin: 0 6px 0 0;
+}
+
 /* Run panel */
 
 .run-panel {
